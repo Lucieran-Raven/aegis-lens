@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useDashboardStore } from '../store/useDashboardStore';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { Header } from '../components/Header';
@@ -15,6 +16,8 @@ import { RealTimeFactCheck } from '../components/RealTimeFactCheck';
 import { QuestionQueue } from '../components/QuestionQueue';
 import { ScoringMetrics } from '../components/ScoringMetrics';
 import { SessionControls } from '../components/SessionControls';
+import { NewInterviewForm } from '../components/NewInterviewForm';
+import { UpcomingInterviews } from '../components/UpcomingInterviews';
 
 const WS_URL = import.meta.env.VITE_API_URL 
   ? `${import.meta.env.VITE_API_URL.replace(/^https?:\/\//, 'ws://')}/ws`
@@ -22,24 +25,39 @@ const WS_URL = import.meta.env.VITE_API_URL
 
 export function Dashboard() {
   const { isConnected, selectedCandidate } = useDashboardStore();
+  const [showNewForm, setShowNewForm] = useState(false);
   useWebSocket(WS_URL);
 
   return (
     <div className="min-h-screen bg-gray-50">
       <Header />
-      
+
       <div className="flex">
         <Sidebar />
-        
+
         <main className="flex-1 p-6">
           {!selectedCandidate ? (
-            <div className="text-center py-12">
-              <h2 className="text-2xl font-semibold text-gray-700 mb-4">
-                Select a candidate to view their session
-              </h2>
-              <p className="text-gray-500">
-                Use the sidebar to select an active interview session
-              </p>
+            <div className="space-y-6">
+              <div className="flex items-center justify-between">
+                <h1 className="text-2xl font-semibold text-gray-900">Interview Dashboard</h1>
+                <button
+                  onClick={() => setShowNewForm(!showNewForm)}
+                  className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors"
+                >
+                  {showNewForm ? 'Cancel' : 'New Interview'}
+                </button>
+              </div>
+
+              {showNewForm ? (
+                <NewInterviewForm
+                  onSuccess={() => {
+                    setShowNewForm(false);
+                  }}
+                  onCancel={() => setShowNewForm(false)}
+                />
+              ) : (
+                <UpcomingInterviews />
+              )}
             </div>
           ) : (
             <div className="space-y-6">
