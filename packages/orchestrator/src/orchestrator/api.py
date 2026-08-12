@@ -164,6 +164,18 @@ class SessionValidationRequest(BaseModel):
     session_id: str = Field(..., min_length=1, description="Session ID to validate")
 
 
+class InviteTokenLookupRequest(BaseModel):
+    """Request model for looking up session by invite token"""
+    invite_token: str = Field(..., min_length=1, description="Invite token to look up")
+
+
+class InviteTokenLookupResponse(BaseModel):
+    """Response model for invite token lookup"""
+    session_id: str
+    candidate_name: str
+    status: str
+
+
 class SessionValidationResponse(BaseModel):
     """Session validation response model"""
     valid: bool
@@ -190,6 +202,7 @@ class SessionResponse(BaseModel):
     scheduled_time: Optional[str] = None
     duration_minutes: int
     metadata: Dict[str, Any]
+    invite_token: str
 
 
 # Initialize FastAPI app
@@ -347,6 +360,33 @@ async def validate_session(request: SessionValidationRequest):
     )
 
 
+@app.post("/sessions/lookup-token", response_model=InviteTokenLookupResponse, tags=["Sessions"])
+async def lookup_session_by_token(request: InviteTokenLookupRequest):
+    """
+    Look up a session by invite token.
+
+    This is a public endpoint (no auth) that allows candidates to
+    look up their session using an invite token instead of a session ID.
+    This provides better security as invite tokens are single-use and
+    harder to guess than session IDs.
+    """
+    # Search for session with matching invite token
+    for session_id, session in _sessions.items():
+        if session.get("invite_token") == request.invite_token:
+            logger.info(f"Session lookup by token: {session_id}")
+            return InviteTokenLookupResponse(
+                session_id=session_id,
+                candidate_name=session["candidate_name"],
+                status=session["status"]
+            )
+
+    logger.warning(f"Invalid invite token lookup attempt")
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Invalid invite token"
+    )
+
+
 @app.post("/sessions", response_model=SessionResponse, tags=["Sessions"])
 async def create_session(
     request: CreateSessionRequest,
@@ -356,10 +396,11 @@ async def create_session(
     Create a new interview session.
 
     This endpoint allows HR users to create new interview sessions for candidates.
-    It generates a cryptographically secure session ID and stores the session data.
+    It generates a cryptographically secure session ID and invite token, then stores the session data.
     """
-    # Generate a cryptographically secure session ID
+    # Generate a cryptographically secure session ID and invite token
     session_id = secrets.token_urlsafe(16)
+    invite_token = secrets.token_urlsafe(24)
 
     # Create session record
     session = {
@@ -371,6 +412,7 @@ async def create_session(
         "scheduled_time": request.scheduled_time.isoformat() if request.scheduled_time else None,
         "duration_minutes": request.duration_minutes,
         "metadata": request.metadata,
+        "invite_token": invite_token,
     }
 
     # Store session

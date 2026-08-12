@@ -14,6 +14,16 @@ export interface SessionValidationResponse {
   message?: string;
 }
 
+export interface InviteTokenLookupRequest {
+  invite_token: string;
+}
+
+export interface InviteTokenLookupResponse {
+  session_id: string;
+  candidate_name: string;
+  status: string;
+}
+
 /**
  * Validate a session ID before joining
  */
@@ -34,6 +44,30 @@ export async function validateSession(sessionId: string): Promise<SessionValidat
     return await response.json();
   } catch (error) {
     console.error('Session validation error:', error);
+    throw error;
+  }
+}
+
+/**
+ * Look up a session by invite token
+ */
+export async function lookupSessionByToken(inviteToken: string): Promise<InviteTokenLookupResponse> {
+  try {
+    const response = await fetch(`${API_URL}/sessions/lookup-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ invite_token: inviteToken }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Token lookup failed: ${response.statusText}`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error('Invite token lookup error:', error);
     throw error;
   }
 }

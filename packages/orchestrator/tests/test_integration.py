@@ -210,6 +210,7 @@ class TestSessionManagementEndpoint:
         assert data["candidate_name"] == "John Doe"
         assert data["status"] == "scheduled"
         assert data["duration_minutes"] == 30
+        assert data["invite_token"]
 
     def test_get_session(self, hr_client):
         """Test retrieving a session by ID"""
@@ -230,6 +231,7 @@ class TestSessionManagementEndpoint:
         data = response.json()
         assert data["session_id"] == session_id
         assert data["candidate_name"] == "Jane Smith"
+        assert data["invite_token"]
 
     def test_list_sessions(self, hr_client):
         """Test listing all sessions"""
@@ -286,6 +288,37 @@ class TestSessionManagementEndpoint:
     def test_get_nonexistent_session(self, hr_client):
         """Test retrieving a non-existent session"""
         response = hr_client.get("/sessions/nonexistent-id")
+        assert response.status_code == 404
+
+    def test_lookup_session_by_token(self, client, hr_client):
+        """Test looking up a session by invite token"""
+        # First create a session
+        create_response = hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "Token Test Candidate",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 30,
+            },
+        )
+        invite_token = create_response.json()["invite_token"]
+
+        # Look up by token (public endpoint, use client)
+        response = client.post(
+            "/sessions/lookup-token",
+            json={"invite_token": invite_token},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["session_id"]
+        assert data["candidate_name"] == "Token Test Candidate"
+
+    def test_lookup_invalid_token(self, client):
+        """Test looking up with invalid invite token"""
+        response = client.post(
+            "/sessions/lookup-token",
+            json={"invite_token": "invalid_token"},
+        )
         assert response.status_code == 404
 
 

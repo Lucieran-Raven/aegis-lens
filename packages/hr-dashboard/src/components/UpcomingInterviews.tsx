@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Calendar, Clock, User, Video, MoreVertical } from 'lucide-react';
+import { Calendar, Clock, User, Video, MoreVertical, Copy, Check } from 'lucide-react';
 import { listSessions, updateSessionStatus, type SessionResponse } from '../api/session';
 
 export function UpcomingInterviews() {
   const [sessions, setSessions] = useState<SessionResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   const loadSessions = async () => {
     setLoading(true);
@@ -34,6 +35,14 @@ export function UpcomingInterviews() {
       console.error('Failed to start interview:', err);
       alert('Failed to start interview');
     }
+  };
+
+  const handleCopyInviteLink = (session: SessionResponse) => {
+    const candidateUrl = import.meta.env.VITE_CANDIDATE_URL || 'http://localhost:3000';
+    const inviteLink = `${candidateUrl}/join?token=${session.invite_token}`;
+    navigator.clipboard.writeText(inviteLink);
+    setCopiedToken(session.session_id);
+    setTimeout(() => setCopiedToken(null), 2000);
   };
 
   const formatDate = (dateString: string) => {
@@ -108,6 +117,23 @@ export function UpcomingInterviews() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleCopyInviteLink(session)}
+                    className="flex items-center gap-1 px-3 py-1.5 border border-gray-300 text-gray-700 text-sm rounded-lg hover:bg-gray-50 transition-colors"
+                    title="Copy invite link"
+                  >
+                    {copiedToken === session.session_id ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        Invite
+                      </>
+                    )}
+                  </button>
                   <button
                     onClick={() => handleStartInterview(session.session_id)}
                     className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 transition-colors"

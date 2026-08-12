@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Video, Mic, Monitor, AlertCircle, CheckCircle } from 'lucide-react';
 import { useSessionStore, useMediaStore } from '../store/useSessionStore';
-import { validateSession } from '../api/session';
+import { lookupSessionByToken } from '../api/session';
 
 export function Join() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [name, setName] = useState('');
   const [sessionId, setSessionId] = useState('');
   const [permissions, setPermissions] = useState({
@@ -22,8 +23,11 @@ export function Join() {
   const setCameraStream = useMediaStore((state) => state.setCameraStream);
   const setMicrophoneStream = useMediaStore((state) => state.setMicrophoneStream);
 
+  // Check for invite token in URL
+  const inviteToken = searchParams.get('token');
+
   const handleJoin = async () => {
-    if (!name || !sessionId || !permissions.camera || !permissions.microphone) {
+    if (!name || !permissions.camera || !permissions.microphone) {
       setError('Please complete all required fields and grant permissions');
       return;
     }
@@ -32,18 +36,24 @@ export function Join() {
     setError(null);
 
     try {
-      // Server-side validation of session ID
-      const validation = await validateSession(sessionId);
+      let finalSessionId = sessionId;
 
-      if (!validation.valid) {
-        setError(validation.message || 'Invalid session ID');
+      // If invite token is present, look up session ID
+      if (inviteToken) {
+        const lookup = await lookupSessionByToken(inviteToken);
+        finalSessionId = lookup.session_id;
+        if (!name) {
+          setName(lookup.candidate_name);
+        }
+      } else if (!sessionId) {
+        setError('Please provide a session ID or use an invite link');
         return;
       }
 
       // Session is valid, proceed to join
-      setSessionIdStore(sessionId);
+      setSessionIdStore(finalSessionId);
       setCandidateName(name);
-      navigate(`/session/${sessionId}`);
+      navigate(`/session/${finalSessionId}`);
     } catch (err) {
       console.error('Session validation failed:', err);
       setError('Failed to validate session. Please check your connection and try again.');
@@ -116,25 +126,39 @@ export function Join() {
               }}
               className="input-field"
               placeholder="Enter your full name"
+              disabled={!!inviteToken}
             />
+            {inviteToken && (
+              <p className="text-xs text-gray-500 mt-1">Name pre-filled from invite</p>
+            )}
           </div>
 
-          <div>
-            <label htmlFor="sessionId" className="block text-sm font-medium text-gray-700 mb-2">
-              Session ID
-            </label>
-            <input
-              id="sessionId"
-              type="text"
-              value={sessionId}
-              onChange={(e) => {
-                setSessionId(e.target.value);
-                setError(null);
-              }}
-              className="input-field"
-              placeholder="Enter session ID"
-            />
-          </div>
+          {!inviteToken && (
+            <div>
+              <label htmlFor="sessionId" className="block text-sm font-medium text-gray-700 mb-2">
+                Session ID
+              </label>
+              <input
+                id="sessionId"
+                type="text"
+                value={sessionId}
+                onChange={(e) => {
+                  setSessionId(e.target.value);
+                  setError(null);
+                }}
+                className="input-field"
+                placeholder="Enter session ID"
+              />
+            </div>
+          )}
+
+          {inviteToken && (
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg">
+              <p className="text-sm text-blue-700">
+                You are joining via an invite link. No session ID required.
+              </p>
+            </div>
+          )}
 
           <div className="space-y-3">
             <button
