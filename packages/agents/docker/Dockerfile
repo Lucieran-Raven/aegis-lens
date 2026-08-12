@@ -23,7 +23,7 @@ COPY packages/common /app/packages/common
 RUN pip install --no-cache-dir -e .
 
 # Set PYTHONPATH
-ENV PYTHONPATH=/app/src
+ENV PYTHONPATH=/app
 
 # Change ownership to non-root user
 RUN chown -R appuser:appuser /app

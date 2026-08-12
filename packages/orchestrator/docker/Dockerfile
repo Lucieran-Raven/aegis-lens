@@ -24,7 +24,7 @@ COPY packages/common /app/packages/common
 RUN pip install --no-cache-dir -e .
 
 # Set environment variables
-ENV PYTHONPATH=/app/src
+ENV PYTHONPATH=/app
 ENV PYTHONUNBUFFERED=1
 
 # Change ownership to non-root user
