@@ -17,6 +17,7 @@ COPY pyproject.toml ./
 COPY requirements.txt ./
 COPY src/ ./src/
 COPY app.py ./
+COPY packages/common /app/packages/common
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -e .

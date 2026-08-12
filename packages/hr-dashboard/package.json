@@ -34,6 +34,7 @@
     "@typescript-eslint/eslint-plugin": "^6.15.0",
     "eslint-plugin-react-hooks": "^4.6.0",
     "vitest": "^1.0.0",
+    "@vitest/globals": "^1.0.0",
     "@testing-library/react": "^14.1.0",
     "@testing-library/jest-dom": "^6.1.0",
     "@vitest/ui": "^1.0.0",
