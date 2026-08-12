@@ -38,11 +38,11 @@ from .bayesian_engine import (
 )
 from .verdict import VerdictGenerator, Verdict
 from .recommendation import RecommendationEngine, RecommendationReport
-from .database import DatabaseManager
+from .database import PostgreSQLManager
 
 
 # Global database manager
-db_manager: Optional[DatabaseManager] = None
+db_manager: Optional[PostgreSQLManager] = None
 
 
 @asynccontextmanager
@@ -68,7 +68,7 @@ async def lifespan(app: FastAPI):
                 password=parsed.password or "",
             )
             await db_manager.connect()
-            await db_manager.initialize_tables()
+            # Note: Tables will be created on first use if they don't exist
             logger.info("Database initialized successfully")
         except Exception as e:
             logger.error(f"Failed to initialize database: {e}")
@@ -472,6 +472,8 @@ async def create_session(
     # Store session in database if available, otherwise fall back to in-memory
     if db_manager:
         try:
+            # Ensure tables exist
+            await db_manager.initialize_tables()
             await db_manager.create_session(
                 session_id=session_id,
                 invite_token=invite_token,

@@ -95,72 +95,85 @@ class PostgreSQLManager:
         """Initialize database tables"""
         async with self.get_connection() as conn:
             # Sessions table (updated for invite token system)
-            await conn.execute(
+            try:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        session_id VARCHAR(255) UNIQUE NOT NULL,
+                        invite_token VARCHAR(255) UNIQUE NOT NULL,
+                        candidate_name VARCHAR(255) NOT NULL,
+                        hr_user_id VARCHAR(255) NOT NULL,
+                        status VARCHAR(50) DEFAULT 'scheduled',
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                        scheduled_time TIMESTAMP WITH TIME ZONE,
+                        duration_minutes INTEGER,
+                        metadata JSONB DEFAULT '{}'
+                    )
                 """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) UNIQUE NOT NULL,
-                    invite_token VARCHAR(255) UNIQUE NOT NULL,
-                    candidate_name VARCHAR(255) NOT NULL,
-                    hr_user_id VARCHAR(255) NOT NULL,
-                    status VARCHAR(50) DEFAULT 'scheduled',
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    scheduled_time TIMESTAMP WITH TIME ZONE,
-                    duration_minutes INTEGER,
-                    metadata JSONB DEFAULT '{}',
-                    INDEX idx_session_id (session_id),
-                    INDEX idx_invite_token (invite_token),
-                    INDEX idx_hr_user_id (hr_user_id)
                 )
-            """
-            )
+                # Create indexes if they don't exist
+                await conn.execute("CREATE INDEX IF NOT EXISTS idx_session_id ON sessions(session_id)")
+                await conn.execute("CREATE INDEX IF NOT EXISTS idx_invite_token ON sessions(invite_token)")
+                await conn.execute("CREATE INDEX IF NOT EXISTS idx_hr_user_id ON sessions(hr_user_id)")
+            except Exception as e:
+                self.logger.warning(f"Sessions table creation/indexing warning: {e}")
 
             # Verdicts table
-            await conn.execute(
+            try:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS verdicts (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        session_id VARCHAR(255) NOT NULL,
+                        status VARCHAR(50) NOT NULL,
+                        trust_score FLOAT NOT NULL,
+                        confidence FLOAT NOT NULL,
+                        reasoning TEXT,
+                        anomaly JSONB,
+                        trend JSONB,
+                        metadata JSONB,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
                 """
-                CREATE TABLE IF NOT EXISTS verdicts (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) NOT NULL,
-                    status VARCHAR(50) NOT NULL,
-                    trust_score FLOAT NOT NULL,
-                    confidence FLOAT NOT NULL,
-                    reasoning TEXT,
-                    anomaly JSONB,
-                    trend JSONB,
-                    metadata JSONB,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
-            """
-            )
+            except Exception as e:
+                self.logger.warning(f"Verdicts table creation warning: {e}")
 
             # Recommendations table
-            await conn.execute(
+            try:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS recommendations (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        session_id VARCHAR(255) NOT NULL,
+                        verdict_id UUID,
+                        risk_level VARCHAR(50),
+                        summary TEXT,
+                        recommendations JSONB,
+                        suggested_flow JSONB,
+                        metadata JSONB,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
                 """
-                CREATE TABLE IF NOT EXISTS recommendations (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) NOT NULL,
-                    verdict_id UUID,
-                    risk_level VARCHAR(50),
-                    summary TEXT,
-                    recommendations JSONB,
-                    suggested_flow JSONB,
-                    metadata JSONB,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
-            """
-            )
+            except Exception as e:
+                self.logger.warning(f"Recommendations table creation warning: {e}")
 
             # Trust history table
-            await conn.execute(
+            try:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS trust_history (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        session_id VARCHAR(255) NOT NULL,
+                        trust_score FLOAT NOT NULL,
+                        recorded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
                 """
-                CREATE TABLE IF NOT EXISTS trust_history (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) NOT NULL,
-                    trust_score FLOAT NOT NULL,
-                    recorded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
-            """
-            )
+            except Exception as e:
+                self.logger.warning(f"Trust history table creation warning: {e}")
 
             self.logger.info("Database tables initialized")
 
