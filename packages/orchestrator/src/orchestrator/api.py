@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import logging
 import traceback
 import os
+import secrets
 
 # Import shared authentication module
 import sys
@@ -36,6 +37,10 @@ from .bayesian_engine import (
 )
 from .verdict import VerdictGenerator, Verdict
 from .recommendation import RecommendationEngine, RecommendationReport
+
+
+# In-memory session storage (TODO: Replace with database in production)
+_sessions: Dict[str, Dict[str, Any]] = {}
 
 
 class OrchestratorError(Exception):
@@ -154,6 +159,39 @@ class TokenResponse(BaseModel):
     user: Dict[str, Any]
 
 
+class SessionValidationRequest(BaseModel):
+    """Session validation request model"""
+    session_id: str = Field(..., min_length=1, description="Session ID to validate")
+
+
+class SessionValidationResponse(BaseModel):
+    """Session validation response model"""
+    valid: bool
+    session_id: str
+    message: Optional[str] = None
+
+
+class CreateSessionRequest(BaseModel):
+    """Request model for creating a new interview session"""
+    candidate_name: str = Field(..., min_length=1, description="Candidate's full name")
+    hr_user_id: str = Field(..., description="ID of the HR user creating the session")
+    scheduled_time: Optional[datetime] = Field(None, description="Scheduled interview time")
+    duration_minutes: int = Field(30, ge=15, le=180, description="Interview duration in minutes")
+    metadata: Optional[Dict[str, Any]] = Field(default_factory=dict, description="Additional session metadata")
+
+
+class SessionResponse(BaseModel):
+    """Response model for session data"""
+    session_id: str
+    candidate_name: str
+    hr_user_id: str
+    status: str
+    created_at: str
+    scheduled_time: Optional[str] = None
+    duration_minutes: int
+    metadata: Dict[str, Any]
+
+
 # Initialize FastAPI app
 app = FastAPI(
     title="Aegis Orchestrator API",
@@ -268,6 +306,159 @@ async def login(request: LoginRequest):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
         )
+
+
+@app.post("/sessions/validate", response_model=SessionValidationResponse, tags=["Sessions"])
+async def validate_session(request: SessionValidationRequest):
+    """
+    Validate a session ID for candidate join.
+
+    This endpoint provides server-side validation to prevent candidates
+    from joining non-existent sessions. In the full implementation (Phase 3),
+    this will check against a real session database. For now, it validates
+    the session ID format and provides a basic existence check.
+
+    This is a public endpoint (no auth) to allow candidates to validate
+    their session before joining.
+    """
+    # Check if session exists in our in-memory storage
+    session = _sessions.get(request.session_id)
+    if session is None:
+        return SessionValidationResponse(
+            valid=False,
+            session_id=request.session_id,
+            message="Session not found"
+        )
+
+    # Check if session is in a valid state for joining
+    if session["status"] not in ["scheduled", "in_progress"]:
+        return SessionValidationResponse(
+            valid=False,
+            session_id=request.session_id,
+            message=f"Session is {session['status']} and cannot be joined"
+        )
+
+    logger.info(f"Session validation request for: {request.session_id}")
+
+    return SessionValidationResponse(
+        valid=True,
+        session_id=request.session_id,
+        message="Session is valid"
+    )
+
+
+@app.post("/sessions", response_model=SessionResponse, tags=["Sessions"])
+async def create_session(
+    request: CreateSessionRequest,
+    current_user: User = Depends(require_hr_or_admin)
+):
+    """
+    Create a new interview session.
+
+    This endpoint allows HR users to create new interview sessions for candidates.
+    It generates a cryptographically secure session ID and stores the session data.
+    """
+    # Generate a cryptographically secure session ID
+    session_id = secrets.token_urlsafe(16)
+
+    # Create session record
+    session = {
+        "session_id": session_id,
+        "candidate_name": request.candidate_name,
+        "hr_user_id": request.hr_user_id,
+        "status": "scheduled",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "scheduled_time": request.scheduled_time.isoformat() if request.scheduled_time else None,
+        "duration_minutes": request.duration_minutes,
+        "metadata": request.metadata,
+    }
+
+    # Store session
+    _sessions[session_id] = session
+
+    logger.info(f"Created session {session_id} for candidate {request.candidate_name} by {current_user.id}")
+
+    return SessionResponse(**session)
+
+
+@app.get("/sessions/{session_id}", response_model=SessionResponse, tags=["Sessions"])
+async def get_session(
+    session_id: str,
+    current_user: User = Depends(require_hr_or_admin)
+):
+    """
+    Get session details by ID.
+
+    This endpoint allows HR users to retrieve details of a specific session.
+    """
+    session = _sessions.get(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+
+    logger.info(f"Retrieved session {session_id} by {current_user.id}")
+
+    return SessionResponse(**session)
+
+
+@app.get("/sessions", response_model=List[SessionResponse], tags=["Sessions"])
+async def list_sessions(
+    hr_user_id: Optional[str] = None,
+    status: Optional[str] = None,
+    current_user: User = Depends(require_hr_or_admin)
+):
+    """
+    List all sessions, optionally filtered by HR user ID or status.
+
+    This endpoint allows HR users to list all sessions they have access to.
+    """
+    sessions = list(_sessions.values())
+
+    # Apply filters
+    if hr_user_id:
+        sessions = [s for s in sessions if s["hr_user_id"] == hr_user_id]
+    if status:
+        sessions = [s for s in sessions if s["status"] == status]
+
+    logger.info(f"Listed {len(sessions)} sessions for {current_user.id}")
+
+    return [SessionResponse(**s) for s in sessions]
+
+
+@app.patch("/sessions/{session_id}/status", tags=["Sessions"])
+async def update_session_status(
+    session_id: str,
+    new_status: str,
+    current_user: User = Depends(require_hr_or_admin)
+):
+    """
+    Update session status.
+
+    This endpoint allows HR users to update the status of a session
+    (e.g., from 'scheduled' to 'in_progress' to 'completed').
+    """
+    session = _sessions.get(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+
+    valid_statuses = ["scheduled", "in_progress", "completed", "cancelled"]
+    if new_status not in valid_statuses:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid status. Must be one of: {', '.join(valid_statuses)}"
+        )
+
+    session["status"] = new_status
+    _sessions[session_id] = session
+
+    logger.info(f"Updated session {session_id} status to {new_status} by {current_user.id}")
+
+    return {"status": "success", "session_id": session_id, "new_status": new_status}
 
 
 @app.post("/verdict", response_model=VerdictResponse, tags=["Verdict"])

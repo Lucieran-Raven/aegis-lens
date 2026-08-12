@@ -54,22 +54,31 @@ def admin_token():
 @pytest.fixture
 def hr_client(client, hr_token):
     """Create authenticated client with HR role"""
-    client.headers.update({"Authorization": f"Bearer {hr_token}"})
-    return client
+    # Create a new client instance to avoid header conflicts
+    from starlette.testclient import TestClient
+    new_client = TestClient(app)
+    new_client.headers.update({"Authorization": f"Bearer {hr_token}"})
+    return new_client
 
 
 @pytest.fixture
 def service_client(client, service_token):
     """Create authenticated client with service role"""
-    client.headers.update({"Authorization": f"Bearer {service_token}"})
-    return client
+    # Create a new client instance to avoid header conflicts
+    from starlette.testclient import TestClient
+    new_client = TestClient(app)
+    new_client.headers.update({"Authorization": f"Bearer {service_token}"})
+    return new_client
 
 
 @pytest.fixture
 def admin_client(client, admin_token):
     """Create authenticated client with admin role"""
-    client.headers.update({"Authorization": f"Bearer {admin_token}"})
-    return client
+    # Create a new client instance to avoid header conflicts
+    from starlette.testclient import TestClient
+    new_client = TestClient(app)
+    new_client.headers.update({"Authorization": f"Bearer {admin_token}"})
+    return new_client
 
 
 @pytest.fixture
@@ -124,6 +133,162 @@ class TestHealthEndpoint:
         assert data["version"] == "0.1.0"
 
 
+class TestSessionValidationEndpoint:
+    """Tests for session validation endpoint"""
+
+    def test_validate_session_valid(self, hr_client, client):
+        """Test session validation with a valid session ID"""
+        # First create a session
+        create_response = hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "Valid Candidate",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 30,
+            },
+        )
+        session_id = create_response.json()["session_id"]
+
+        # Then validate it (public endpoint, use client)
+        response = client.post(
+            "/sessions/validate",
+            json={"session_id": session_id},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["valid"] is True
+        assert data["session_id"] == session_id
+
+    def test_validate_session_not_found(self, client):
+        """Test session validation with non-existent session ID"""
+        response = client.post(
+            "/sessions/validate",
+            json={"session_id": "non-existent-session"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["valid"] is False
+        assert "Session not found" in data["message"]
+
+    def test_validate_session_invalid_format(self, client):
+        """Test session validation with invalid format"""
+        response = client.post(
+            "/sessions/validate",
+            json={"session_id": "abc"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["valid"] is False
+        assert "Session not found" in data["message"]
+
+    def test_validate_session_empty(self, client):
+        """Test session validation with empty session ID"""
+        response = client.post(
+            "/sessions/validate",
+            json={"session_id": ""},
+        )
+        # Pydantic validation rejects empty strings with min_length=1
+        assert response.status_code == 422
+
+
+class TestSessionManagementEndpoint:
+    """Tests for session management endpoints"""
+
+    def test_create_session(self, hr_client):
+        """Test creating a new session"""
+        response = hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "John Doe",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 30,
+            },
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["session_id"]
+        assert data["candidate_name"] == "John Doe"
+        assert data["status"] == "scheduled"
+        assert data["duration_minutes"] == 30
+
+    def test_get_session(self, hr_client):
+        """Test retrieving a session by ID"""
+        # First create a session
+        create_response = hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "Jane Smith",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 45,
+            },
+        )
+        session_id = create_response.json()["session_id"]
+
+        # Then retrieve it
+        response = hr_client.get(f"/sessions/{session_id}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["session_id"] == session_id
+        assert data["candidate_name"] == "Jane Smith"
+
+    def test_list_sessions(self, hr_client):
+        """Test listing all sessions"""
+        # Create a couple of sessions
+        hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "Candidate 1",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 30,
+            },
+        )
+        hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "Candidate 2",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 30,
+            },
+        )
+
+        # List sessions
+        response = hr_client.get("/sessions")
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data) >= 2
+
+    def test_update_session_status(self, hr_client):
+        """Test updating session status"""
+        # Create a session
+        create_response = hr_client.post(
+            "/sessions",
+            json={
+                "candidate_name": "Test Candidate",
+                "hr_user_id": "test_hr",
+                "duration_minutes": 30,
+            },
+        )
+        session_id = create_response.json()["session_id"]
+
+        # Update status
+        response = hr_client.patch(
+            f"/sessions/{session_id}/status",
+            params={"new_status": "in_progress"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["new_status"] == "in_progress"
+
+        # Verify the update
+        get_response = hr_client.get(f"/sessions/{session_id}")
+        assert get_response.json()["status"] == "in_progress"
+
+    def test_get_nonexistent_session(self, hr_client):
+        """Test retrieving a non-existent session"""
+        response = hr_client.get("/sessions/nonexistent-id")
+        assert response.status_code == 404
+
+
 class TestVerdictEndpoint:
     """Tests for verdict generation endpoint"""
 
@@ -148,9 +313,9 @@ class TestVerdictEndpoint:
         assert isinstance(data["evidence"], list)
         assert len(data["evidence"]) == 4
 
-    def test_generate_verdict_no_history(self, client, sample_agent_results):
+    def test_generate_verdict_no_history(self, service_client, sample_agent_results):
         """Test verdict generation without history"""
-        response = client.post(
+        response = service_client.post(
             "/verdict",
             json={"agent_results": sample_agent_results},
         )
@@ -160,9 +325,9 @@ class TestVerdictEndpoint:
         assert data["has_trend"] is False
         assert data["trend"] is None
 
-    def test_generate_verdict_custom_priors(self, client, sample_agent_results):
+    def test_generate_verdict_custom_priors(self, service_client, sample_agent_results):
         """Test verdict generation with custom priors"""
-        response = client.post(
+        response = service_client.post(
             "/verdict",
             json={
                 "agent_results": sample_agent_results,
@@ -178,9 +343,9 @@ class TestVerdictEndpoint:
         data = response.json()
         assert "trust_score" in data
 
-    def test_generate_verdict_custom_weights(self, client, sample_agent_results):
+    def test_generate_verdict_custom_weights(self, service_client, sample_agent_results):
         """Test verdict generation with custom weights"""
-        response = client.post(
+        response = service_client.post(
             "/verdict",
             json={
                 "agent_results": sample_agent_results,
@@ -198,12 +363,12 @@ class TestVerdictEndpoint:
         data = response.json()
         assert "trust_score" in data
 
-    def test_generate_verdict_invalid_status(self, client, sample_agent_results):
+    def test_generate_verdict_invalid_status(self, service_client, sample_agent_results):
         """Test verdict generation with invalid agent status"""
         invalid_results = sample_agent_results.copy()
         invalid_results[0]["status"] = "invalid_status"
 
-        response = client.post(
+        response = service_client.post(
             "/verdict",
             json={"agent_results": invalid_results},
         )
@@ -211,21 +376,21 @@ class TestVerdictEndpoint:
         # Pydantic validation returns 422
         assert response.status_code == 422
 
-    def test_generate_verdict_invalid_score(self, client, sample_agent_results):
+    def test_generate_verdict_invalid_score(self, service_client, sample_agent_results):
         """Test verdict generation with invalid score"""
         invalid_results = sample_agent_results.copy()
         invalid_results[0]["score"] = 1.5  # Invalid: > 1.0
 
-        response = client.post(
+        response = service_client.post(
             "/verdict",
             json={"agent_results": invalid_results},
         )
 
         assert response.status_code == 422  # Validation error
 
-    def test_generate_verdict_empty_results(self, client):
+    def test_generate_verdict_empty_results(self, service_client):
         """Test verdict generation with empty agent results"""
-        response = client.post(
+        response = service_client.post(
             "/verdict",
             json={"agent_results": []},
         )
@@ -238,9 +403,9 @@ class TestVerdictEndpoint:
 class TestRecommendationEndpoint:
     """Tests for recommendation generation endpoint"""
 
-    def test_generate_recommendations_success(self, client, sample_agent_results):
+    def test_generate_recommendations_success(self, hr_client, sample_agent_results):
         """Test successful recommendation generation"""
-        response = client.post(
+        response = hr_client.post(
             "/recommendations",
             json={
                 "agent_results": sample_agent_results,
@@ -258,7 +423,7 @@ class TestRecommendationEndpoint:
         assert isinstance(data["recommendations"], list)
         assert "suggested_interview_flow" in data
 
-    def test_generate_recommendations_low_trust(self, client):
+    def test_generate_recommendations_low_trust(self, hr_client):
         """Test recommendations with low trust scores"""
         low_trust_results = [
             {
@@ -279,7 +444,7 @@ class TestRecommendationEndpoint:
             },
         ]
 
-        response = client.post(
+        response = hr_client.post(
             "/recommendations",
             json={"agent_results": low_trust_results},
         )
@@ -289,9 +454,9 @@ class TestRecommendationEndpoint:
         assert data["risk_level"] in ["HIGH", "MEDIUM"]
         assert len(data["recommendations"]) > 0
 
-    def test_generate_recommendations_high_trust(self, client, sample_agent_results):
+    def test_generate_recommendations_high_trust(self, hr_client, sample_agent_results):
         """Test recommendations with high trust scores"""
-        response = client.post(
+        response = hr_client.post(
             "/recommendations",
             json={"agent_results": sample_agent_results},
         )
@@ -304,9 +469,9 @@ class TestRecommendationEndpoint:
 class TestFullAnalysisEndpoint:
     """Tests for full analysis endpoint"""
 
-    def test_full_analysis_success(self, client, sample_agent_results):
+    def test_full_analysis_success(self, service_client, sample_agent_results):
         """Test full analysis endpoint"""
-        response = client.post(
+        response = service_client.post(
             "/analyze",
             json={
                 "agent_results": sample_agent_results,
@@ -333,18 +498,18 @@ class TestFullAnalysisEndpoint:
 class TestConfigurationEndpoints:
     """Tests for configuration endpoints"""
 
-    def test_get_priors(self, client):
+    def test_get_priors(self, hr_client):
         """Test getting current priors"""
-        response = client.get("/config/priors")
+        response = hr_client.get("/config/priors")
         assert response.status_code == 200
         data = response.json()
         assert "alpha" in data
         assert "beta" in data
         assert "base_reliability" in data
 
-    def test_update_priors(self, client):
+    def test_update_priors(self, admin_client):
         """Test updating priors"""
-        response = client.post(
+        response = admin_client.post(
             "/config/priors",
             json={
                 "alpha": 3.0,
@@ -357,12 +522,12 @@ class TestConfigurationEndpoints:
         assert data["status"] == "success"
 
         # Verify update
-        get_response = client.get("/config/priors")
+        get_response = admin_client.get("/config/priors")
         assert get_response.json()["alpha"] == 3.0
 
-    def test_get_weights(self, client):
+    def test_get_weights(self, hr_client):
         """Test getting current weights"""
-        response = client.get("/config/weights")
+        response = hr_client.get("/config/weights")
         assert response.status_code == 200
         data = response.json()
         assert "chronos" in data
@@ -371,9 +536,9 @@ class TestConfigurationEndpoints:
         assert "lipsync" in data
         assert "nova" in data
 
-    def test_update_weights(self, client):
+    def test_update_weights(self, admin_client):
         """Test updating weights"""
-        response = client.post(
+        response = admin_client.post(
             "/config/weights",
             json={
                 "chronos": 0.3,
@@ -470,7 +635,7 @@ class TestRecommendationEngineIntegration:
 class TestEndToEndFlow:
     """End-to-end integration tests"""
 
-    def test_complete_flow_low_trust(self, client):
+    def test_complete_flow_low_trust(self, service_client, hr_client):
         """Test complete flow with low trust scenario"""
         low_trust_results = [
             {
@@ -492,21 +657,21 @@ class TestEndToEndFlow:
         ]
 
         # Update configuration
-        client.post(
+        service_client.post(
             "/config/priors",
             json={"alpha": 2.0, "beta": 1.0, "base_reliability": 0.7},
         )
 
         # Generate verdict
-        verdict_response = client.post(
+        verdict_response = service_client.post(
             "/verdict",
             json={"agent_results": low_trust_results},
         )
         assert verdict_response.status_code == 200
         verdict_data = verdict_response.json()
 
-        # Generate recommendations
-        rec_response = client.post(
+        # Generate recommendations (requires HR role)
+        rec_response = hr_client.post(
             "/recommendations",
             json={"agent_results": low_trust_results},
         )
@@ -517,24 +682,24 @@ class TestEndToEndFlow:
         assert verdict_data["status"] == rec_data["verdict_status"]
         assert verdict_data["trust_score"] == rec_data["trust_score"]
 
-    def test_complete_flow_high_trust(self, client, sample_agent_results):
+    def test_complete_flow_high_trust(self, service_client, hr_client, sample_agent_results):
         """Test complete flow with high trust scenario"""
         # Generate verdict
-        verdict_response = client.post(
+        verdict_response = service_client.post(
             "/verdict",
             json={"agent_results": sample_agent_results},
         )
         assert verdict_response.status_code == 200
 
-        # Generate recommendations
-        rec_response = client.post(
+        # Generate recommendations (requires HR role)
+        rec_response = hr_client.post(
             "/recommendations",
             json={"agent_results": sample_agent_results},
         )
         assert rec_response.status_code == 200
 
         # Full analysis
-        analysis_response = client.post(
+        analysis_response = service_client.post(
             "/analyze",
             json={"agent_results": sample_agent_results},
         )

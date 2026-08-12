@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Video, Mic, Monitor, AlertCircle, CheckCircle } from 'lucide-react';
 import { useSessionStore, useMediaStore } from '../store/useSessionStore';
+import { validateSession } from '../api/session';
 
 export function Join() {
   const navigate = useNavigate();
@@ -14,19 +15,40 @@ export function Join() {
   });
   const [isCheckingPermissions, setIsCheckingPermissions] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isValidating, setIsValidating] = useState(false);
 
   const setSessionIdStore = useSessionStore((state) => state.setSessionId);
   const setCandidateName = useSessionStore((state) => state.setCandidateName);
   const setCameraStream = useMediaStore((state) => state.setCameraStream);
   const setMicrophoneStream = useMediaStore((state) => state.setMicrophoneStream);
 
-  const handleJoin = () => {
-    if (name && sessionId && permissions.camera && permissions.microphone) {
+  const handleJoin = async () => {
+    if (!name || !sessionId || !permissions.camera || !permissions.microphone) {
+      setError('Please complete all required fields and grant permissions');
+      return;
+    }
+
+    setIsValidating(true);
+    setError(null);
+
+    try {
+      // Server-side validation of session ID
+      const validation = await validateSession(sessionId);
+
+      if (!validation.valid) {
+        setError(validation.message || 'Invalid session ID');
+        return;
+      }
+
+      // Session is valid, proceed to join
       setSessionIdStore(sessionId);
       setCandidateName(name);
       navigate(`/session/${sessionId}`);
-    } else {
-      setError('Please complete all required fields and grant permissions');
+    } catch (err) {
+      console.error('Session validation failed:', err);
+      setError('Failed to validate session. Please check your connection and try again.');
+    } finally {
+      setIsValidating(false);
     }
   };
 
@@ -169,10 +191,17 @@ export function Join() {
 
           <button
             onClick={handleJoin}
-            disabled={!name || !sessionId || !permissions.camera || !permissions.microphone}
+            disabled={!name || !sessionId || !permissions.camera || !permissions.microphone || isValidating}
             className="w-full btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Join Session
+            {isValidating ? (
+              <>
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
+                Validating Session...
+              </>
+            ) : (
+              'Join Session'
+            )}
           </button>
         </div>
 
