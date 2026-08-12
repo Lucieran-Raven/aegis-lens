@@ -162,7 +162,7 @@ services:
       - aegis-network
     depends_on:
       signaling:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped
 
   hr-dashboard:
@@ -177,9 +177,9 @@ services:
       - aegis-network
     depends_on:
       orchestrator:
-        condition: service_healthy
+        condition: service_started
       signaling:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped
 
   nginx:
@@ -187,18 +187,22 @@ services:
     container_name: aegis-nginx-prod
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx/ssl:/etc/nginx/ssl:ro
     ports:
       - "80:80"
       - "443:443"
     networks:
       - aegis-network
     depends_on:
-      - candidate-ui
-      - hr-dashboard
-      - agents
-      - orchestrator
-      - signaling
+      candidate-ui:
+        condition: service_started
+      hr-dashboard:
+        condition: service_started
+      agents:
+        condition: service_started
+      orchestrator:
+        condition: service_started
+      signaling:
+        condition: service_started
     restart: unless-stopped
 
 networks:
