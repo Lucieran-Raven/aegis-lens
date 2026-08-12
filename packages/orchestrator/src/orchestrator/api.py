@@ -5,7 +5,7 @@ This module provides the REST API for the Bayesian Orchestrator,
 exposing endpoints for verdict generation and recommendations.
 """
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, status, Depends
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, status, Depends, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
@@ -48,6 +48,42 @@ db_manager: Optional[PostgreSQLManager] = None
 
 # Global Redis client
 redis_client: Optional[redis.Redis] = None
+
+# WebSocket connection manager
+class ConnectionManager:
+    """Manages WebSocket connections for real-time updates"""
+    
+    def __init__(self):
+        self.active_connections: Dict[str, WebSocket] = {}
+    
+    async def connect(self, websocket: WebSocket, user_id: str):
+        await websocket.accept()
+        self.active_connections[user_id] = websocket
+        logger.info(f"WebSocket connected for user {user_id}")
+    
+    def disconnect(self, user_id: str):
+        if user_id in self.active_connections:
+            del self.active_connections[user_id]
+            logger.info(f"WebSocket disconnected for user {user_id}")
+    
+    async def send_personal_message(self, message: dict, user_id: str):
+        if user_id in self.active_connections:
+            try:
+                await self.active_connections[user_id].send_json(message)
+            except Exception as e:
+                logger.error(f"Failed to send message to user {user_id}: {e}")
+                self.disconnect(user_id)
+    
+    async def broadcast(self, message: dict):
+        """Broadcast message to all connected users"""
+        for user_id, connection in self.active_connections.items():
+            try:
+                await connection.send_json(message)
+            except Exception as e:
+                logger.error(f"Failed to broadcast to user {user_id}: {e}")
+                self.disconnect(user_id)
+
+manager = ConnectionManager()
 
 
 @asynccontextmanager
@@ -663,6 +699,15 @@ async def update_session_status(
         try:
             await db_manager.update_session_status(session_id, new_status)
             logger.info(f"Updated session {session_id} status to {new_status} in database by {current_user.id}")
+            
+            # Broadcast status update via WebSocket
+            await manager.broadcast({
+                "type": "session_update",
+                "session_id": session_id,
+                "status": new_status,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+            
             return {"status": "success", "session_id": session_id, "new_status": new_status}
         except Exception as e:
             logger.error(f"Database update failed: {e}")
@@ -681,6 +726,81 @@ async def update_session_status(
     logger.info(f"Updated session {session_id} status to {new_status} in memory by {current_user.id}")
 
     return {"status": "success", "session_id": session_id, "new_status": new_status}
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket, token: str):
+    """
+    WebSocket endpoint for real-time HR dashboard updates.
+    
+    Authentication is done via JWT token in query parameter.
+    Supports session status updates, agent heartbeats, and candidate join events.
+    """
+    try:
+        # Validate JWT token
+        try:
+            from packages.common.auth import decode_token
+            payload = decode_token(token)
+            user_id = payload.get("sub")
+            user_role = payload.get("role")
+            
+            if not user_id:
+                await websocket.close(code=1008, reason="Invalid token")
+                return
+                
+        except Exception as e:
+            logger.warning(f"WebSocket authentication failed: {e}")
+            await websocket.close(code=1008, reason="Authentication failed")
+            return
+        
+        # Only HR and admin users can connect
+        if user_role not in ["hr", "admin"]:
+            await websocket.close(code=1003, reason="Forbidden")
+            return
+        
+        # Connect WebSocket
+        await manager.connect(websocket, user_id)
+        
+        # Send initial connection confirmation
+        await websocket.send_json({
+            "type": "connected",
+            "user_id": user_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+        
+        # Keep connection alive and handle incoming messages
+        try:
+            while True:
+                data = await websocket.receive_json()
+                logger.info(f"Received WebSocket message from {user_id}: {data}")
+                
+                # Handle different message types
+                message_type = data.get("type")
+                
+                if message_type == "ping":
+                    await websocket.send_json({
+                        "type": "pong",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    })
+                elif message_type == "subscribe":
+                    # Subscribe to specific session updates
+                    session_id = data.get("session_id")
+                    if session_id:
+                        await websocket.send_json({
+                            "type": "subscribed",
+                            "session_id": session_id,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        })
+                else:
+                    logger.warning(f"Unknown WebSocket message type: {message_type}")
+                    
+        except WebSocketDisconnect:
+            manager.disconnect(user_id)
+            logger.info(f"WebSocket disconnected for user {user_id}")
+            
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}")
+        manager.disconnect(user_id)
 
 
 @app.post("/verdict", response_model=VerdictResponse, tags=["Verdict"])
