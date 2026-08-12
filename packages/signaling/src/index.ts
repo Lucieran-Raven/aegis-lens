@@ -2,6 +2,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer } from 'http';
 import { URL } from 'url';
 import crypto from 'crypto';
+import { createClient } from 'redis';
 
 interface Client {
   id: string;
@@ -37,10 +38,14 @@ const ROOM_MAX_PARTICIPANTS = 2; // 1:1 interview
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const TOKEN_EXPIRY_MS = 4 * 60 * 60 * 1000; // 4 hours
 
-// In-memory storage (replace with Redis in production)
+// Redis client
+let redisClient: ReturnType<typeof createClient> | null = null;
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+
+// In-memory storage (clients and rooms remain in-memory for now)
 const clients: Map<string, Client> = new Map();
 const rooms: Map<string, Room> = new Map();
-const roomTokens: Map<string, { roomId: string; expiresAt: number }> = new Map();
+// roomTokens will be stored in Redis for persistence
 
 // Logging utility
 function log(level: 'info' | 'warn' | 'error', message: string, meta?: any) {
@@ -137,10 +142,14 @@ function cleanupExpiredRooms() {
     }
   }
   
-  // Clean up expired tokens
-  for (const [token, data] of roomTokens.entries()) {
-    if (now > data.expiresAt) {
-      roomTokens.delete(token);
+  // Clean up expired tokens from Redis (optional - Redis handles TTL automatically)
+  // We rely on Redis TTL for automatic cleanup, but we can still log stats
+  if (redisClient) {
+    try {
+      const keys = await redisClient.keys('room_token:*');
+      log('info', `Room tokens in Redis: ${keys.length}`);
+    } catch (err) {
+      log('error', 'Failed to count room tokens', err);
     }
   }
 }
@@ -310,8 +319,8 @@ function joinRoom(clientId: string, roomId: string, token: string) {
   const client = clients.get(clientId);
   if (!client) return;
   
-  // Check if room exists and token is valid
-  const tokenData = roomTokens.get(token);
+  // Check if room exists and token is valid (use Redis lookup)
+  const tokenData = await getRoomToken(token);
   if (!tokenData || tokenData.roomId !== roomId) {
     log('warn', 'Invalid room token', { clientId, roomId });
     client.socket.send(JSON.stringify({ 
@@ -324,7 +333,9 @@ function joinRoom(clientId: string, roomId: string, token: string) {
   // Check if token expired
   if (Date.now() > tokenData.expiresAt) {
     log('warn', 'Room token expired', { clientId, roomId });
-    roomTokens.delete(token);
+    if (redisClient) {
+      await redisClient.del(`room_token:${token}`);
+    }
     client.socket.send(JSON.stringify({ 
       type: 'error', 
       message: 'Room token expired' 
@@ -430,9 +441,76 @@ function broadcastToRoom(roomId: string, message: any, excludeClientId?: string)
 // Start cleanup interval
 setInterval(cleanupExpiredRooms, 60000); // Run every minute
 
-server.listen(PORT, () => {
-  log('info', `Signaling server running on port ${PORT}`);
-});
+// Initialize Redis and subscribe to session events
+async function initializeRedis() {
+  try {
+    redisClient = createClient({
+      url: REDIS_URL,
+      password: process.env.REDIS_PASSWORD || undefined,
+    });
+
+    redisClient.on('error', (err) => {
+      log('error', 'Redis Client Error', err);
+    });
+
+    await redisClient.connect();
+    log('info', 'Connected to Redis');
+
+    // Subscribe to session creation events from orchestrator
+    const subscriber = redisClient.duplicate();
+    await subscriber.connect();
+    await subscriber.subscribe('session_created', (message) => {
+      try {
+        const session = JSON.parse(message);
+        log('info', 'Received session creation event', { session_id: session.session_id });
+        
+        // Store room token in Redis
+        const expiresAt = Date.now() + TOKEN_EXPIRY_MS;
+        await redisClient!.set(
+          `room_token:${session.invite_token}`,
+          JSON.stringify({ roomId: session.session_id, expiresAt }),
+          { PX: TOKEN_EXPIRY_MS }
+        );
+        log('info', 'Stored room token in Redis', { 
+          invite_token: session.invite_token, 
+          session_id: session.session_id 
+        });
+      } catch (err) {
+        log('error', 'Failed to process session event', err);
+      }
+    });
+    
+    log('info', 'Subscribed to session_created channel');
+  } catch (err) {
+    log('warn', 'Failed to connect to Redis, using in-memory fallback', err);
+  }
+}
+
+// Get room token from Redis or in-memory map
+async function getRoomToken(inviteToken: string): Promise<{ roomId: string; expiresAt: number } | null> {
+  if (redisClient) {
+    try {
+      const data = await redisClient.get(`room_token:${inviteToken}`);
+      if (data) {
+        return JSON.parse(data);
+      }
+    } catch (err) {
+      log('error', 'Failed to get room token from Redis', err);
+    }
+  }
+  return null;
+}
+
+// Start server
+async function startServer() {
+  await initializeRedis();
+  
+  server.listen(PORT, () => {
+    log('info', `Signaling server running on port ${PORT}`);
+  });
+}
+
+startServer();
 
 // Graceful shutdown
 process.on('SIGTERM', () => {

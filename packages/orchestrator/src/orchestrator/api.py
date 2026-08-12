@@ -16,6 +16,8 @@ import logging
 import traceback
 import os
 import secrets
+import redis.asyncio as redis
+import json
 
 # Import shared authentication module
 import sys
@@ -44,11 +46,14 @@ from .database import PostgreSQLManager
 # Global database manager
 db_manager: Optional[PostgreSQLManager] = None
 
+# Global Redis client
+redis_client: Optional[redis.Redis] = None
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup/shutdown events"""
-    global db_manager
+    global db_manager, redis_client
     
     # Startup
     logger.info("Starting Orchestrator service...")
@@ -60,7 +65,7 @@ async def lifespan(app: FastAPI):
             # Parse postgres_url: postgresql://user:pass@host:port/db
             from urllib.parse import urlparse
             parsed = urlparse(postgres_url)
-            db_manager = DatabaseManager(
+            db_manager = PostgreSQLManager(
                 host=parsed.hostname or "localhost",
                 port=parsed.port or 5432,
                 database=parsed.path[1:] if parsed.path else "aegis",
@@ -74,12 +79,33 @@ async def lifespan(app: FastAPI):
             logger.error(f"Failed to initialize database: {e}")
             # Continue without database for dev compatibility
     
+    # Initialize Redis connection
+    redis_url = os.getenv("REDIS_URL")
+    if redis_url:
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(redis_url)
+            redis_client = redis.Redis(
+                host=parsed.hostname or "localhost",
+                port=parsed.port or 6379,
+                password=parsed.password or None,
+                db=0,
+                decode_responses=True,
+            )
+            await redis_client.ping()
+            logger.info("Redis initialized successfully")
+        except Exception as e:
+            logger.error(f"Failed to initialize Redis: {e}")
+            # Continue without Redis for dev compatibility
+    
     yield
     
     # Shutdown
     logger.info("Shutting down Orchestrator service...")
     if db_manager:
         await db_manager.disconnect()
+    if redis_client:
+        await redis_client.close()
 
 
 # In-memory session storage (TODO: Replace with database in production)
@@ -484,6 +510,22 @@ async def create_session(
                 metadata=request.metadata,
             )
             logger.info(f"Created session {session_id} in database for candidate {request.candidate_name} by {current_user.id}")
+            
+            # Publish session creation event to Redis for signaling server
+            if redis_client:
+                try:
+                    session_data = {
+                        "session_id": session_id,
+                        "invite_token": invite_token,
+                        "candidate_name": request.candidate_name,
+                        "hr_user_id": request.hr_user_id,
+                        "status": "scheduled",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    await redis_client.publish("session_created", json.dumps(session_data))
+                    logger.info(f"Published session creation event to Redis for session {session_id}")
+                except Exception as e:
+                    logger.error(f"Failed to publish session event to Redis: {e}")
         except Exception as e:
             logger.error(f"Failed to create session in database: {e}")
             # Fall back to in-memory
