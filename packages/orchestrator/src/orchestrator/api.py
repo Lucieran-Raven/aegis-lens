@@ -447,7 +447,8 @@ async def validate_session(request: SessionValidationRequest):
                     message="Session valid"
                 )
         except Exception as e:
-            logger.error(f"Database lookup failed: {e}")
+            logger.error(f"CRITICAL: Database lookup failed for session validation: {e}")
+            logger.error("FALLING BACK TO IN-MEMORY STORAGE - DATA MAY BE INCONSISTENT")
     
     # Fall back to in-memory storage
     session = _sessions.get(request.session_id)
@@ -497,7 +498,8 @@ async def lookup_session_by_token(request: InviteTokenLookupRequest):
                     status=session["status"]
                 )
         except Exception as e:
-            logger.error(f"Database lookup failed: {e}")
+            logger.error(f"CRITICAL: Database lookup failed for session validation: {e}")
+            logger.error("FALLING BACK TO IN-MEMORY STORAGE - DATA MAY BE INCONSISTENT")
     
     # Fall back to in-memory storage
     for session_id, session in _sessions.items():
@@ -563,7 +565,8 @@ async def create_session(
                 except Exception as e:
                     logger.error(f"Failed to publish session event to Redis: {e}")
         except Exception as e:
-            logger.error(f"Failed to create session in database: {e}")
+            logger.error(f"CRITICAL: Failed to create session in database: {e}")
+            logger.error("FALLING BACK TO IN-MEMORY STORAGE - DATA WILL BE LOST ON RESTART")
             # Fall back to in-memory
             _sessions[session_id] = {
                 "session_id": session_id,
@@ -623,7 +626,8 @@ async def get_session(
                 logger.info(f"Retrieved session {session_id} from database by {current_user.id}")
                 return SessionResponse(**session)
         except Exception as e:
-            logger.error(f"Database lookup failed: {e}")
+            logger.error(f"CRITICAL: Database lookup failed for session validation: {e}")
+            logger.error("FALLING BACK TO IN-MEMORY STORAGE - DATA MAY BE INCONSISTENT")
     
     # Fall back to in-memory storage
     session = _sessions.get(session_id)
@@ -659,7 +663,8 @@ async def list_sessions(
             logger.info(f"Listed {len(sessions)} sessions from database for {current_user.id}")
             return [SessionResponse(**s) for s in sessions]
         except Exception as e:
-            logger.error(f"Database lookup failed: {e}")
+            logger.error(f"CRITICAL: Database lookup failed for session validation: {e}")
+            logger.error("FALLING BACK TO IN-MEMORY STORAGE - DATA MAY BE INCONSISTENT")
     
     # Fall back to in-memory storage
     sessions = list(_sessions.values())
@@ -710,7 +715,8 @@ async def update_session_status(
             
             return {"status": "success", "session_id": session_id, "new_status": new_status}
         except Exception as e:
-            logger.error(f"Database update failed: {e}")
+            logger.error(f"CRITICAL: Database update failed for session status: {e}")
+            logger.error("FALLING BACK TO IN-MEMORY STORAGE - DATA MAY BE INCONSISTENT")
     
     # Fall back to in-memory storage
     session = _sessions.get(session_id)
@@ -729,14 +735,27 @@ async def update_session_status(
 
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, token: str):
+async def websocket_endpoint(websocket: WebSocket):
     """
     WebSocket endpoint for real-time HR dashboard updates.
     
-    Authentication is done via JWT token in query parameter.
+    Authentication is done via JWT token in first message (not query parameter for security).
     Supports session status updates, agent heartbeats, and candidate join events.
     """
+    user_id = None
     try:
+        # Wait for authentication message
+        auth_message = await websocket.receive_json()
+        
+        if auth_message.get("type") != "auth":
+            await websocket.close(code=1002, reason="First message must be auth")
+            return
+        
+        token = auth_message.get("token")
+        if not token:
+            await websocket.close(code=1002, reason="Token required")
+            return
+        
         # Validate JWT token
         try:
             from packages.common.auth import decode_token
@@ -800,7 +819,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str):
             
     except Exception as e:
         logger.error(f"WebSocket error: {e}")
-        manager.disconnect(user_id)
+        if user_id:
+            manager.disconnect(user_id)
 
 
 @app.post("/verdict", response_model=VerdictResponse, tags=["Verdict"])
