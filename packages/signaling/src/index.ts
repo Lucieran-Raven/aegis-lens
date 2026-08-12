@@ -1,0 +1,452 @@
+import { WebSocketServer, WebSocket } from 'ws';
+import { createServer } from 'http';
+import { URL } from 'url';
+import crypto from 'crypto';
+
+interface Client {
+  id: string;
+  socket: WebSocket;
+  roomId?: string;
+  userId?: string;
+  role?: string;
+  joinedAt: number;
+  messageCount: number;
+  lastMessageTime: number;
+}
+
+interface Room {
+  id: string;
+  token: string;
+  participants: Set<string>;
+  createdAt: number;
+  maxParticipants: number;
+}
+
+interface SignalingMessage {
+  type: 'join-room' | 'signal' | 'leave-room' | 'heartbeat';
+  roomId?: string;
+  token?: string;
+  data?: any;
+  timestamp?: string;
+}
+
+const PORT = process.env.PORT || 8083;
+const MAX_MESSAGE_SIZE = 1024 * 1024; // 1MB
+const MAX_MESSAGES_PER_MINUTE = 60;
+const ROOM_MAX_PARTICIPANTS = 2; // 1:1 interview
+const ROOM_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const TOKEN_EXPIRY_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+// In-memory storage (replace with Redis in production)
+const clients: Map<string, Client> = new Map();
+const rooms: Map<string, Room> = new Map();
+const roomTokens: Map<string, { roomId: string; expiresAt: number }> = new Map();
+
+// Logging utility
+function log(level: 'info' | 'warn' | 'error', message: string, meta?: any) {
+  const timestamp = new Date().toISOString();
+  console.log(`[${timestamp}] [${level.toUpperCase()}] ${message}`, meta || '');
+}
+
+// Generate cryptographically secure client ID
+function generateClientId(): string {
+  return crypto.randomUUID();
+}
+
+// Validate JWT token (simplified - integrate with real auth in production)
+function validateToken(token: string): { valid: boolean; userId?: string; role?: string } {
+  try {
+    // TODO: Integrate with real JWT validation from orchestrator
+    // For now, accept any non-empty token
+    if (!token || token.length < 10) {
+      return { valid: false };
+    }
+    
+    // Extract user info from token (simplified)
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      return { valid: false };
+    }
+    
+    // Decode payload (not verifying signature in this simplified version)
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
+    return {
+      valid: true,
+      userId: payload.sub,
+      role: payload.role
+    };
+  } catch (error) {
+    log('error', 'Token validation failed', { error });
+    return { valid: false };
+  }
+}
+
+// Validate message schema
+function validateMessage(message: any): message is SignalingMessage {
+  if (!message || typeof message !== 'object') {
+    return false;
+  }
+  
+  if (!message.type || typeof message.type !== 'string') {
+    return false;
+  }
+  
+  const validTypes = ['join-room', 'signal', 'leave-room', 'heartbeat'];
+  if (!validTypes.includes(message.type)) {
+    return false;
+  }
+  
+  return true;
+}
+
+// Rate limiting check
+function checkRateLimit(client: Client): boolean {
+  const now = Date.now();
+  const minuteAgo = now - 60000;
+  
+  if (client.lastMessageTime < minuteAgo) {
+    client.messageCount = 0;
+  }
+  
+  client.messageCount++;
+  client.lastMessageTime = now;
+  
+  return client.messageCount <= MAX_MESSAGES_PER_MINUTE;
+}
+
+// Clean up expired rooms
+function cleanupExpiredRooms() {
+  const now = Date.now();
+  for (const [roomId, room] of rooms.entries()) {
+    if (now - room.createdAt > ROOM_TTL_MS) {
+      log('info', 'Cleaning up expired room', { roomId });
+      
+      // Disconnect all participants
+      for (const clientId of room.participants) {
+        const client = clients.get(clientId);
+        if (client && client.socket.readyState === WebSocket.OPEN) {
+          client.socket.send(JSON.stringify({
+            type: 'error',
+            message: 'Room expired'
+          }));
+          client.socket.close();
+        }
+      }
+      
+      rooms.delete(roomId);
+    }
+  }
+  
+  // Clean up expired tokens
+  for (const [token, data] of roomTokens.entries()) {
+    if (now > data.expiresAt) {
+      roomTokens.delete(token);
+    }
+  }
+}
+
+// HTTP server for health checks
+const server = createServer((req, res) => {
+  if (req.url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ 
+      status: 'healthy', 
+      service: 'signaling',
+      clients: clients.size,
+      rooms: rooms.size
+    }));
+  } else {
+    res.writeHead(404);
+    res.end('Not found');
+  }
+});
+
+const wss = new WebSocketServer({ 
+  server,
+  maxPayload: MAX_MESSAGE_SIZE
+});
+
+wss.on('connection', (ws: WebSocket, req) => {
+  // Extract token from query parameters
+  const url = new URL(req.url || '', `http://${req.headers.host}`);
+  const token = url.searchParams.get('token');
+  
+  if (!token) {
+    log('warn', 'Connection rejected: no token provided');
+    ws.close(1008, 'Authentication required');
+    return;
+  }
+  
+  const authResult = validateToken(token);
+  if (!authResult.valid) {
+    log('warn', 'Connection rejected: invalid token');
+    ws.close(1008, 'Invalid token');
+    return;
+  }
+  
+  const clientId = generateClientId();
+  const client: Client = {
+    id: clientId,
+    socket: ws,
+    userId: authResult.userId,
+    role: authResult.role,
+    joinedAt: Date.now(),
+    messageCount: 0,
+    lastMessageTime: Date.now()
+  };
+  
+  clients.set(clientId, client);
+  log('info', 'Client connected', { clientId, userId: authResult.userId, role: authResult.role });
+  
+  ws.send(JSON.stringify({ 
+    type: 'connected', 
+    clientId,
+    timestamp: new Date().toISOString()
+  }));
+  
+  ws.on('message', (data: Buffer) => {
+    // Check message size
+    if (data.length > MAX_MESSAGE_SIZE) {
+      log('warn', 'Message too large', { clientId, size: data.length });
+      ws.send(JSON.stringify({ type: 'error', message: 'Message too large' }));
+      return;
+    }
+    
+    // Parse message with error handling
+    let message: any;
+    try {
+      message = JSON.parse(data.toString());
+    } catch (error) {
+      log('warn', 'Invalid JSON message', { clientId, error });
+      ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON' }));
+      return;
+    }
+    
+    // Validate message schema
+    if (!validateMessage(message)) {
+      log('warn', 'Invalid message schema', { clientId, message });
+      ws.send(JSON.stringify({ type: 'error', message: 'Invalid message format' }));
+      return;
+    }
+    
+    // Check rate limits
+    if (!checkRateLimit(client)) {
+      log('warn', 'Rate limit exceeded', { clientId });
+      ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
+      return;
+    }
+    
+    handleMessage(clientId, message);
+  });
+  
+  ws.on('close', () => {
+    const client = clients.get(clientId);
+    if (client && client.roomId) {
+      leaveRoom(clientId, client.roomId);
+    }
+    clients.delete(clientId);
+    log('info', 'Client disconnected', { clientId });
+  });
+  
+  ws.on('error', (error) => {
+    log('error', 'WebSocket error', { clientId, error });
+  });
+});
+
+function handleMessage(clientId: string, message: SignalingMessage) {
+  const client = clients.get(clientId);
+  if (!client) return;
+  
+  switch (message.type) {
+    case 'join-room':
+      if (!message.roomId || !message.token) {
+        log('warn', 'Join room missing required fields', { clientId });
+        client.socket.send(JSON.stringify({ 
+          type: 'error', 
+          message: 'Room ID and token required' 
+        }));
+        return;
+      }
+      
+      joinRoom(clientId, message.roomId, message.token);
+      break;
+      
+    case 'leave-room':
+      if (client.roomId) {
+        leaveRoom(clientId, client.roomId);
+      }
+      break;
+      
+    case 'signal':
+      if (!client.roomId) {
+        log('warn', 'Signal received but client not in room', { clientId });
+        return;
+      }
+      
+      if (!message.data) {
+        log('warn', 'Signal missing data', { clientId });
+        return;
+      }
+      
+      broadcastToRoom(client.roomId, {
+        type: 'signal',
+        clientId,
+        data: message.data,
+        timestamp: new Date().toISOString()
+      }, clientId);
+      break;
+      
+    case 'heartbeat':
+      // Respond to heartbeat
+      client.socket.send(JSON.stringify({
+        type: 'heartbeat-ack',
+        timestamp: new Date().toISOString()
+      }));
+      break;
+  }
+}
+
+function joinRoom(clientId: string, roomId: string, token: string) {
+  const client = clients.get(clientId);
+  if (!client) return;
+  
+  // Check if room exists and token is valid
+  const tokenData = roomTokens.get(token);
+  if (!tokenData || tokenData.roomId !== roomId) {
+    log('warn', 'Invalid room token', { clientId, roomId });
+    client.socket.send(JSON.stringify({ 
+      type: 'error', 
+      message: 'Invalid or expired room token' 
+    }));
+    return;
+  }
+  
+  // Check if token expired
+  if (Date.now() > tokenData.expiresAt) {
+    log('warn', 'Room token expired', { clientId, roomId });
+    roomTokens.delete(token);
+    client.socket.send(JSON.stringify({ 
+      type: 'error', 
+      message: 'Room token expired' 
+    }));
+    return;
+  }
+  
+  // Get or create room
+  let room = rooms.get(roomId);
+  if (!room) {
+    room = {
+      id: roomId,
+      token: token,
+      participants: new Set(),
+      createdAt: Date.now(),
+      maxParticipants: ROOM_MAX_PARTICIPANTS
+    };
+    rooms.set(roomId, room);
+    log('info', 'Room created', { roomId });
+  }
+  
+  // Check room capacity
+  if (room.participants.size >= room.maxParticipants) {
+    log('warn', 'Room at capacity', { clientId, roomId });
+    client.socket.send(JSON.stringify({ 
+      type: 'error', 
+      message: 'Room is full' 
+    }));
+    return;
+  }
+  
+  // Leave previous room if any
+  if (client.roomId && client.roomId !== roomId) {
+    leaveRoom(clientId, client.roomId);
+  }
+  
+  // Join room
+  client.roomId = roomId;
+  room.participants.add(clientId);
+  
+  log('info', 'Client joined room', { clientId, roomId, userId: client.userId });
+  
+  // Notify others in room
+  broadcastToRoom(roomId, {
+    type: 'user-joined',
+    clientId,
+    userId: client.userId,
+    timestamp: new Date().toISOString()
+  }, clientId);
+  
+  // Send success response
+  client.socket.send(JSON.stringify({
+    type: 'room-joined',
+    roomId,
+    participantCount: room.participants.size,
+    timestamp: new Date().toISOString()
+  }));
+}
+
+function leaveRoom(clientId: string, roomId: string) {
+  const client = clients.get(clientId);
+  const room = rooms.get(roomId);
+  
+  if (client && room) {
+    room.participants.delete(clientId);
+    client.roomId = undefined;
+    
+    log('info', 'Client left room', { clientId, roomId });
+    
+    // Notify others
+    broadcastToRoom(roomId, {
+      type: 'user-left',
+      clientId,
+      timestamp: new Date().toISOString()
+    }, clientId);
+    
+    // Clean up empty rooms
+    if (room.participants.size === 0) {
+      rooms.delete(roomId);
+      log('info', 'Empty room deleted', { roomId });
+    }
+  }
+}
+
+function broadcastToRoom(roomId: string, message: any, excludeClientId?: string) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  
+  for (const clientId of room.participants) {
+    if (clientId !== excludeClientId) {
+      const client = clients.get(clientId);
+      if (client && client.socket.readyState === WebSocket.OPEN) {
+        try {
+          client.socket.send(JSON.stringify(message));
+        } catch (error) {
+          log('error', 'Failed to send message to client', { clientId, error });
+        }
+      }
+    }
+  }
+}
+
+// Start cleanup interval
+setInterval(cleanupExpiredRooms, 60000); // Run every minute
+
+server.listen(PORT, () => {
+  log('info', `Signaling server running on port ${PORT}`);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', () => {
+  log('info', 'SIGTERM received, shutting down gracefully');
+  
+  // Close all connections
+  for (const [clientId, client] of clients.entries()) {
+    client.socket.close();
+  }
+  
+  wss.close(() => {
+    server.close(() => {
+      log('info', 'Server shutdown complete');
+      process.exit(0);
+    });
+  });
+});
