@@ -8,6 +8,7 @@ exposing endpoints for verdict generation and recommendations.
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from contextlib import asynccontextmanager
 from pydantic import BaseModel, Field, field_validator
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timezone
@@ -37,6 +38,48 @@ from .bayesian_engine import (
 )
 from .verdict import VerdictGenerator, Verdict
 from .recommendation import RecommendationEngine, RecommendationReport
+from .database import DatabaseManager
+
+
+# Global database manager
+db_manager: Optional[DatabaseManager] = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Lifespan context manager for startup/shutdown events"""
+    global db_manager
+    
+    # Startup
+    logger.info("Starting Orchestrator service...")
+    
+    # Initialize database connection
+    postgres_url = os.getenv("POSTGRES_URL")
+    if postgres_url:
+        try:
+            # Parse postgres_url: postgresql://user:pass@host:port/db
+            from urllib.parse import urlparse
+            parsed = urlparse(postgres_url)
+            db_manager = DatabaseManager(
+                host=parsed.hostname or "localhost",
+                port=parsed.port or 5432,
+                database=parsed.path[1:] if parsed.path else "aegis",
+                user=parsed.username or "aegis",
+                password=parsed.password or "",
+            )
+            await db_manager.connect()
+            await db_manager.initialize_tables()
+            logger.info("Database initialized successfully")
+        except Exception as e:
+            logger.error(f"Failed to initialize database: {e}")
+            # Continue without database for dev compatibility
+    
+    yield
+    
+    # Shutdown
+    logger.info("Shutting down Orchestrator service...")
+    if db_manager:
+        await db_manager.disconnect()
 
 
 # In-memory session storage (TODO: Replace with database in production)
@@ -210,6 +253,7 @@ app = FastAPI(
     title="Aegis Orchestrator API",
     description="Bayesian Orchestrator for AI Agent Fusion and Verdict Generation",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 # Add CORS middleware
@@ -327,14 +371,23 @@ async def validate_session(request: SessionValidationRequest):
     Validate a session ID for candidate join.
 
     This endpoint provides server-side validation to prevent candidates
-    from joining non-existent sessions. In the full implementation (Phase 3),
-    this will check against a real session database. For now, it validates
-    the session ID format and provides a basic existence check.
-
-    This is a public endpoint (no auth) to allow candidates to validate
-    their session before joining.
+    from joining non-existent sessions. It checks against the database
+    or falls back to in-memory storage.
     """
-    # Check if session exists in our in-memory storage
+    # Check database first
+    if db_manager:
+        try:
+            session = await db_manager.get_session_by_id(request.session_id)
+            if session:
+                return SessionValidationResponse(
+                    valid=True,
+                    session_id=request.session_id,
+                    message="Session valid"
+                )
+        except Exception as e:
+            logger.error(f"Database lookup failed: {e}")
+    
+    # Fall back to in-memory storage
     session = _sessions.get(request.session_id)
     if session is None:
         return SessionValidationResponse(
@@ -370,10 +423,24 @@ async def lookup_session_by_token(request: InviteTokenLookupRequest):
     This provides better security as invite tokens are single-use and
     harder to guess than session IDs.
     """
-    # Search for session with matching invite token
+    # Check database first
+    if db_manager:
+        try:
+            session = await db_manager.get_session_by_invite_token(request.invite_token)
+            if session:
+                logger.info(f"Session lookup by token from database: {session['session_id']}")
+                return InviteTokenLookupResponse(
+                    session_id=session["session_id"],
+                    candidate_name=session["candidate_name"],
+                    status=session["status"]
+                )
+        except Exception as e:
+            logger.error(f"Database lookup failed: {e}")
+    
+    # Fall back to in-memory storage
     for session_id, session in _sessions.items():
         if session.get("invite_token") == request.invite_token:
-            logger.info(f"Session lookup by token: {session_id}")
+            logger.info(f"Session lookup by token from memory: {session_id}")
             return InviteTokenLookupResponse(
                 session_id=session_id,
                 candidate_name=session["candidate_name"],
@@ -396,13 +463,53 @@ async def create_session(
     Create a new interview session.
 
     This endpoint allows HR users to create new interview sessions for candidates.
-    It generates a cryptographically secure session ID and invite token, then stores the session data.
+    It generates a cryptographically secure session ID and invite token, then stores the session data in the database.
     """
     # Generate a cryptographically secure session ID and invite token
     session_id = secrets.token_urlsafe(16)
     invite_token = secrets.token_urlsafe(24)
 
-    # Create session record
+    # Store session in database if available, otherwise fall back to in-memory
+    if db_manager:
+        try:
+            await db_manager.create_session(
+                session_id=session_id,
+                invite_token=invite_token,
+                candidate_name=request.candidate_name,
+                hr_user_id=request.hr_user_id,
+                scheduled_time=request.scheduled_time,
+                duration_minutes=request.duration_minutes,
+                metadata=request.metadata,
+            )
+            logger.info(f"Created session {session_id} in database for candidate {request.candidate_name} by {current_user.id}")
+        except Exception as e:
+            logger.error(f"Failed to create session in database: {e}")
+            # Fall back to in-memory
+            _sessions[session_id] = {
+                "session_id": session_id,
+                "candidate_name": request.candidate_name,
+                "hr_user_id": request.hr_user_id,
+                "status": "scheduled",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "scheduled_time": request.scheduled_time.isoformat() if request.scheduled_time else None,
+                "duration_minutes": request.duration_minutes,
+                "metadata": request.metadata,
+                "invite_token": invite_token,
+            }
+    else:
+        # In-memory fallback
+        _sessions[session_id] = {
+            "session_id": session_id,
+            "candidate_name": request.candidate_name,
+            "hr_user_id": request.hr_user_id,
+            "status": "scheduled",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "scheduled_time": request.scheduled_time.isoformat() if request.scheduled_time else None,
+            "duration_minutes": request.duration_minutes,
+            "metadata": request.metadata,
+            "invite_token": invite_token,
+        }
+
     session = {
         "session_id": session_id,
         "candidate_name": request.candidate_name,
@@ -414,11 +521,6 @@ async def create_session(
         "metadata": request.metadata,
         "invite_token": invite_token,
     }
-
-    # Store session
-    _sessions[session_id] = session
-
-    logger.info(f"Created session {session_id} for candidate {request.candidate_name} by {current_user.id}")
 
     return SessionResponse(**session)
 
@@ -433,6 +535,17 @@ async def get_session(
 
     This endpoint allows HR users to retrieve details of a specific session.
     """
+    # Check database first
+    if db_manager:
+        try:
+            session = await db_manager.get_session_by_id(session_id)
+            if session:
+                logger.info(f"Retrieved session {session_id} from database by {current_user.id}")
+                return SessionResponse(**session)
+        except Exception as e:
+            logger.error(f"Database lookup failed: {e}")
+    
+    # Fall back to in-memory storage
     session = _sessions.get(session_id)
     if session is None:
         raise HTTPException(
@@ -440,7 +553,7 @@ async def get_session(
             detail="Session not found"
         )
 
-    logger.info(f"Retrieved session {session_id} by {current_user.id}")
+    logger.info(f"Retrieved session {session_id} from memory by {current_user.id}")
 
     return SessionResponse(**session)
 
@@ -456,6 +569,19 @@ async def list_sessions(
 
     This endpoint allows HR users to list all sessions they have access to.
     """
+    # Check database first
+    if db_manager:
+        try:
+            sessions = await db_manager.list_sessions(hr_user_id=hr_user_id)
+            # Apply status filter
+            if status:
+                sessions = [s for s in sessions if s["status"] == status]
+            logger.info(f"Listed {len(sessions)} sessions from database for {current_user.id}")
+            return [SessionResponse(**s) for s in sessions]
+        except Exception as e:
+            logger.error(f"Database lookup failed: {e}")
+    
+    # Fall back to in-memory storage
     sessions = list(_sessions.values())
 
     # Apply filters
@@ -464,7 +590,7 @@ async def list_sessions(
     if status:
         sessions = [s for s in sessions if s["status"] == status]
 
-    logger.info(f"Listed {len(sessions)} sessions for {current_user.id}")
+    logger.info(f"Listed {len(sessions)} sessions from memory for {current_user.id}")
 
     return [SessionResponse(**s) for s in sessions]
 
@@ -481,13 +607,6 @@ async def update_session_status(
     This endpoint allows HR users to update the status of a session
     (e.g., from 'scheduled' to 'in_progress' to 'completed').
     """
-    session = _sessions.get(session_id)
-    if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Session not found"
-        )
-
     valid_statuses = ["scheduled", "in_progress", "completed", "cancelled"]
     if new_status not in valid_statuses:
         raise HTTPException(
@@ -495,10 +614,27 @@ async def update_session_status(
             detail=f"Invalid status. Must be one of: {', '.join(valid_statuses)}"
         )
 
+    # Update in database if available
+    if db_manager:
+        try:
+            await db_manager.update_session_status(session_id, new_status)
+            logger.info(f"Updated session {session_id} status to {new_status} in database by {current_user.id}")
+            return {"status": "success", "session_id": session_id, "new_status": new_status}
+        except Exception as e:
+            logger.error(f"Database update failed: {e}")
+    
+    # Fall back to in-memory storage
+    session = _sessions.get(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+
     session["status"] = new_status
     _sessions[session_id] = session
 
-    logger.info(f"Updated session {session_id} status to {new_status} by {current_user.id}")
+    logger.info(f"Updated session {session_id} status to {new_status} in memory by {current_user.id}")
 
     return {"status": "success", "session_id": session_id, "new_status": new_status}
 

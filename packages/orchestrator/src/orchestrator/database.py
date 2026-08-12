@@ -94,17 +94,23 @@ class PostgreSQLManager:
     async def initialize_tables(self) -> None:
         """Initialize database tables"""
         async with self.get_connection() as conn:
-            # Sessions table
+            # Sessions table (updated for invite token system)
             await conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                     session_id VARCHAR(255) UNIQUE NOT NULL,
-                    candidate_id VARCHAR(255),
-                    interviewer_id VARCHAR(255),
-                    started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    ended_at TIMESTAMP WITH TIME ZONE,
-                    status VARCHAR(50) DEFAULT 'active'
+                    invite_token VARCHAR(255) UNIQUE NOT NULL,
+                    candidate_name VARCHAR(255) NOT NULL,
+                    hr_user_id VARCHAR(255) NOT NULL,
+                    status VARCHAR(50) DEFAULT 'scheduled',
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                    scheduled_time TIMESTAMP WITH TIME ZONE,
+                    duration_minutes INTEGER,
+                    metadata JSONB DEFAULT '{}',
+                    INDEX idx_session_id (session_id),
+                    INDEX idx_invite_token (invite_token),
+                    INDEX idx_hr_user_id (hr_user_id)
                 )
             """
             )
@@ -114,7 +120,7 @@ class PostgreSQLManager:
                 """
                 CREATE TABLE IF NOT EXISTS verdicts (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) NOT NULL REFERENCES sessions(session_id),
+                    session_id VARCHAR(255) NOT NULL,
                     status VARCHAR(50) NOT NULL,
                     trust_score FLOAT NOT NULL,
                     confidence FLOAT NOT NULL,
@@ -122,8 +128,7 @@ class PostgreSQLManager:
                     anomaly JSONB,
                     trend JSONB,
                     metadata JSONB,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    INDEX idx_session_id (session_id)
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
             """
             )
@@ -133,15 +138,14 @@ class PostgreSQLManager:
                 """
                 CREATE TABLE IF NOT EXISTS recommendations (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) NOT NULL REFERENCES sessions(session_id),
-                    verdict_id UUID REFERENCES verdicts(id),
+                    session_id VARCHAR(255) NOT NULL,
+                    verdict_id UUID,
                     risk_level VARCHAR(50),
                     summary TEXT,
                     recommendations JSONB,
                     suggested_flow JSONB,
                     metadata JSONB,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    INDEX idx_session_id (session_id)
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
             """
             )
@@ -151,11 +155,9 @@ class PostgreSQLManager:
                 """
                 CREATE TABLE IF NOT EXISTS trust_history (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    session_id VARCHAR(255) NOT NULL REFERENCES sessions(session_id),
+                    session_id VARCHAR(255) NOT NULL,
                     trust_score FLOAT NOT NULL,
-                    recorded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    INDEX idx_session_id (session_id),
-                    INDEX idx_recorded_at (recorded_at)
+                    recorded_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
                 )
             """
             )
@@ -165,16 +167,24 @@ class PostgreSQLManager:
     async def create_session(
         self,
         session_id: str,
-        candidate_id: Optional[str] = None,
-        interviewer_id: Optional[str] = None,
+        invite_token: str,
+        candidate_name: str,
+        hr_user_id: str,
+        scheduled_time: Optional[datetime] = None,
+        duration_minutes: Optional[int] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
-        Create a new session.
+        Create a new session with invite token.
 
         Args:
             session_id: Session identifier
-            candidate_id: Candidate identifier
-            interviewer_id: Interviewer identifier
+            invite_token: Invite token for candidate join
+            candidate_name: Candidate name
+            hr_user_id: HR user ID
+            scheduled_time: Optional scheduled time
+            duration_minutes: Optional duration in minutes
+            metadata: Optional metadata
 
         Returns:
             Session UUID
@@ -182,17 +192,112 @@ class PostgreSQLManager:
         async with self.get_connection() as conn:
             result = await conn.fetchrow(
                 """
-                INSERT INTO sessions (session_id, candidate_id, interviewer_id)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (session_id) DO UPDATE
-                SET candidate_id = $2, interviewer_id = $3
+                INSERT INTO sessions (session_id, invite_token, candidate_name, hr_user_id, scheduled_time, duration_minutes, metadata)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 RETURNING id
                 """,
                 session_id,
-                candidate_id,
-                interviewer_id,
+                invite_token,
+                candidate_name,
+                hr_user_id,
+                scheduled_time,
+                duration_minutes,
+                metadata or {},
             )
             return str(result["id"])
+
+    async def get_session_by_invite_token(self, invite_token: str) -> Optional[Dict[str, Any]]:
+        """
+        Get session by invite token.
+
+        Args:
+            invite_token: Invite token
+
+        Returns:
+            Session data or None if not found
+        """
+        async with self.get_connection() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT session_id, candidate_name, status, created_at
+                FROM sessions
+                WHERE invite_token = $1
+                """,
+                invite_token,
+            )
+            if row:
+                return dict(row)
+            return None
+
+    async def get_session_by_id(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Get session by session ID.
+
+        Args:
+            session_id: Session identifier
+
+        Returns:
+            Session data or None if not found
+        """
+        async with self.get_connection() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT * FROM sessions
+                WHERE session_id = $1
+                """,
+                session_id,
+            )
+            if row:
+                return dict(row)
+            return None
+
+    async def list_sessions(self, hr_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        List sessions, optionally filtered by HR user.
+
+        Args:
+            hr_user_id: Optional HR user ID filter
+
+        Returns:
+            List of sessions
+        """
+        async with self.get_connection() as conn:
+            if hr_user_id:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM sessions
+                    WHERE hr_user_id = $1
+                    ORDER BY created_at DESC
+                    """,
+                    hr_user_id,
+                )
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT * FROM sessions
+                    ORDER BY created_at DESC
+                    """
+                )
+            return [dict(row) for row in rows]
+
+    async def update_session_status(self, session_id: str, status: str) -> None:
+        """
+        Update session status.
+
+        Args:
+            session_id: Session identifier
+            status: New status
+        """
+        async with self.get_connection() as conn:
+            await conn.execute(
+                """
+                UPDATE sessions
+                SET status = $1
+                WHERE session_id = $2
+                """,
+                status,
+                session_id,
+            )
 
     async def store_verdict(
         self,
