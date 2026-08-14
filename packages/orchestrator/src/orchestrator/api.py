@@ -319,12 +319,12 @@ app = FastAPI(
 )
 
 # Add CORS middleware
-cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:3003").split(",")
+cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:3003,http://localhost:5173,http://localhost:5180").split(",")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -405,20 +405,24 @@ async def health_check():
 async def login(request: LoginRequest):
     """
     Login endpoint for HR users.
-    
-    In production, this should validate against a real user database.
-    For now, this is a placeholder that accepts any login and returns a token.
+
+    Validates credentials against the users table with bcrypt password verification.
     """
-    # TODO: Implement real authentication against database
-    # For now, accept any login and issue an HR role token
-    if request.username and request.password:
+    # Verify credentials against database
+    user = await db_manager.verify_user_credentials(request.username, request.password)
+    
+    if user:
         access_token = create_access_token(
-            subject=request.username,
-            role="hr"
+            subject=user['id'],
+            role=user['role']
         )
         return TokenResponse(
             access_token=access_token,
-            user={"id": request.username, "role": "hr"}
+            user={
+                "id": user['id'], 
+                "role": user['role'],
+                "full_name": user.get('full_name', '')
+            }
         )
     else:
         raise HTTPException(
@@ -516,6 +520,159 @@ async def lookup_session_by_token(request: InviteTokenLookupRequest):
         status_code=status.HTTP_404_NOT_FOUND,
         detail="Invalid invite token"
     )
+
+
+@app.post("/sessions/{session_id}/telemetry", tags=["Sessions"])
+async def receive_telemetry(
+    session_id: str,
+    telemetry: Dict[str, Any],
+):
+    """
+    Receive telemetry data from candidate.
+
+    This endpoint accepts physics analysis results from the candidate client
+    and generates a verdict using the Bayesian engine.
+    """
+    session = _sessions.get(session_id)
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+
+    # Update session with telemetry
+    session.chronos_score = telemetry.get("chronosScore")
+    session.echo_score = telemetry.get("echoScore")
+    session.iris_score = telemetry.get("irisScore")
+    session.lipsync_score = telemetry.get("lipsyncScore")
+    session.last_updated = datetime.now(timezone.utc)
+
+    # Generate verdict
+    from .verdict import VerdictGenerator
+    from .bayesian_engine import AgentResult, AgentStatus
+
+    # Create agent results from telemetry
+    agent_results = []
+    if session.chronos_score is not None:
+        agent_results.append(AgentResult(
+            agent_id="chronos",
+            score=session.chronos_score / 100.0,
+            confidence=0.8,
+            status=AgentStatus.COMPLETED,
+            data={"chronos_score": session.chronos_score}
+        ))
+    if session.echo_score is not None:
+        agent_results.append(AgentResult(
+            agent_id="echo",
+            score=session.echo_score / 100.0,
+            confidence=0.8,
+            status=AgentStatus.COMPLETED,
+            data={"echo_score": session.echo_score}
+        ))
+    if session.iris_score is not None:
+        agent_results.append(AgentResult(
+            agent_id="iris",
+            score=session.iris_score / 100.0,
+            confidence=0.8,
+            status=AgentStatus.COMPLETED,
+            data={"iris_score": session.iris_score}
+        ))
+    if session.lipsync_score is not None:
+        agent_results.append(AgentResult(
+            agent_id="lipsync",
+            score=session.lipsync_score / 100.0,
+            confidence=0.8,
+            status=AgentStatus.COMPLETED,
+            data={"lipsync_score": session.lipsync_score}
+        ))
+
+    verdict_generator = VerdictGenerator()
+    verdict = verdict_generator.generate_verdict(agent_results)
+
+    # Store verdict in session
+    session.verdict_status = verdict.status.value
+    session.trust_score = verdict.trust_score
+    session.verdict_reasoning = verdict.reasoning
+
+    logger.info(f"Generated verdict for session {session_id}: {verdict.status.value}")
+
+    return {
+        "status": "success",
+        "verdict": {
+            "status": verdict.status.value,
+            "trust_score": verdict.trust_score,
+            "confidence": verdict.confidence,
+            "reasoning": verdict.reasoning,
+        }
+    }
+
+
+# ============================================
+# LIVEKIT TOKEN GENERATION
+# ============================================
+
+@app.post("/sessions/{session_id}/livekit-token")
+async def generate_livekit_token(session_id: str, request: Request):
+    """
+    Generate a LiveKit access token for a user joining a session.
+    """
+    try:
+        body = await request.json()
+        identity = body.get('identity')
+        role = body.get('role', 'candidate')  # 'candidate' or 'hr'
+        
+        if not identity:
+            raise HTTPException(status_code=400, detail="identity is required")
+        
+        # Import LiveKit AccessToken
+        from livekit.api import AccessToken
+        from livekit.api import VideoGrants
+        
+        # Create token
+        token = AccessToken(
+            api_key=os.getenv('LIVEKIT_API_KEY'),
+            api_secret=os.getenv('LIVEKIT_API_SECRET')
+        )
+        
+        # Grant permissions based on role
+        if role == 'candidate':
+            token.with_grants(
+                VideoGrants(
+                    room_join=True,
+                    room=session_id,
+                    can_publish=True,
+                    can_subscribe=True,
+                    can_publish_data=True
+                )
+            )
+        else:  # HR (viewer)
+            token.with_grants(
+                VideoGrants(
+                    room_join=True,
+                    room=session_id,
+                    can_publish=False,  # HR only watches
+                    can_subscribe=True,
+                    can_publish_data=True,
+                    room_admin=True
+                )
+            )
+        
+        # Set identity
+        token.with_identity(identity)
+        
+        jwt_token = token.to_jwt()
+        
+        return {
+            "token": jwt_token,
+            "url": os.getenv('LIVEKIT_URL'),
+            "room": session_id,
+            "identity": identity,
+            "role": role
+        }
+        
+    except Exception as e:
+        print(f"LiveKit token generation failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/sessions", response_model=SessionResponse, tags=["Sessions"])
@@ -738,47 +895,51 @@ async def update_session_status(
 async def websocket_endpoint(websocket: WebSocket):
     """
     WebSocket endpoint for real-time HR dashboard updates.
-    
+
     Authentication is done via JWT token in first message (not query parameter for security).
     Supports session status updates, agent heartbeats, and candidate join events.
     """
     user_id = None
     try:
+        # Accept the WebSocket connection first
+        await websocket.accept()
+
         # Wait for authentication message
         auth_message = await websocket.receive_json()
-        
+
         if auth_message.get("type") != "auth":
             await websocket.close(code=1002, reason="First message must be auth")
             return
-        
+
         token = auth_message.get("token")
         if not token:
             await websocket.close(code=1002, reason="Token required")
             return
-        
+
         # Validate JWT token
         try:
             from packages.common.auth import decode_token
             payload = decode_token(token)
-            user_id = payload.get("sub")
-            user_role = payload.get("role")
-            
+            user_id = payload.sub
+            user_role = payload.role
+
             if not user_id:
-                await websocket.close(code=1008, reason="Invalid token")
+                await websocket.close(code=100, reason="Invalid token")
                 return
-                
+
         except Exception as e:
             logger.warning(f"WebSocket authentication failed: {e}")
             await websocket.close(code=1008, reason="Authentication failed")
             return
-        
+
         # Only HR and admin users can connect
         if user_role not in ["hr", "admin"]:
             await websocket.close(code=1003, reason="Forbidden")
             return
-        
-        # Connect WebSocket
-        await manager.connect(websocket, user_id)
+
+        # Register connection (websocket already accepted)
+        manager.active_connections[user_id] = websocket
+        logger.info(f"WebSocket connected for user {user_id}")
         
         # Send initial connection confirmation
         await websocket.send_json({

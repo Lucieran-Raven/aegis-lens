@@ -1,0 +1,232 @@
+/* packages/hr-dashboard/src/components/VideoFeed.css */
+
+.video-feed {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 400px;
+  background: #1a1a2e;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.candidate-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0d0d1a;
+}
+
+.candidate-video.inactive {
+  opacity: 0.3;
+}
+
+/* Placeholder */
+.placeholder-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13, 13, 26, 0.85);
+  backdrop-filter: blur(8px);
+  z-index: 10;
+}
+
+.placeholder-content {
+  text-align: center;
+  color: #ffffff;
+  padding: 2rem;
+}
+
+.waiting-icon {
+  font-size: 4rem;
+  animation: pulse 2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(1.1); }
+}
+
+.placeholder-content h3 {
+  font-size: 1.5rem;
+  margin: 1rem 0 0.5rem;
+  color: #ffffff;
+}
+
+.placeholder-content .status-text {
+  color: #8888aa;
+  font-size: 0.9rem;
+}
+
+.placeholder-content .candidate-name {
+  color: #4fc3f7;
+  font-size: 0.9rem;
+  margin-top: 0.5rem;
+}
+
+.placeholder-content .participant-count {
+  color: #666688;
+  font-size: 0.8rem;
+  margin-top: 0.5rem;
+}
+
+/* Status Badges */
+.video-status {
+  position: absolute;
+  top: 1rem;
+  left: 1rem;
+  z-index: 20;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.status-badge {
+  padding: 0.3rem 0.8rem;
+  border-radius: 20px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+  color: #ffffff;
+}
+
+.status-badge.connected {
+  border-left: 3px solid #4caf50;
+  color: #4caf50;
+}
+
+.status-badge.disconnected {
+  border-left: 3px solid #f44336;
+  color: #f44336;
+}
+
+.candidate-badge {
+  padding: 0.3rem 0.8rem;
+  border-radius: 20px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  background: rgba(79, 195, 247, 0.2);
+  backdrop-filter: blur(4px);
+  color: #4fc3f7;
+  border: 1px solid rgba(79, 195, 247, 0.3);
+}
+
+/* Controls */
+.video-controls-overlay {
+  position: absolute;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  gap: 0.5rem;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  background: rgba(0, 0, 0, 0.6);
+  padding: 0.5rem;
+  border-radius: 30px;
+  backdrop-filter: blur(4px);
+}
+
+.video-feed:hover .video-controls-overlay {
+  opacity: 1;
+}
+
+.video-controls-overlay .control-btn {
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  padding: 0.5rem 0.8rem;
+  border-radius: 20px;
+  cursor: pointer;
+  font-size: 1rem;
+  transition: background 0.2s;
+}
+
+.video-controls-overlay .control-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+/* Loading & Error */
+.video-feed.loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #8888aa;
+}
+
+.spinner {
+  font-size: 2rem;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.video-feed.error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #ff6b6b;
+  padding: 2rem;
+}
+
+.video-feed.error .error-icon {
+  font-size: 3rem;
+  margin-bottom: 1rem;
+}
+
+.video-feed.error button {
+  margin-top: 1rem;
+  padding: 0.5rem 1.5rem;
+  background: #ff6b6b;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.video-feed.error button:hover {
+  background: #ee5a5a;
+}
+
+/* Responsive */
+@media (max-width: 768px) {
+  .video-feed {
+    min-height: 250px;
+  }
+  
+  .video-controls-overlay {
+    opacity: 1;
+    bottom: 0.5rem;
+    padding: 0.3rem;
+  }
+  
+  .video-controls-overlay .control-btn {
+    padding: 0.3rem 0.6rem;
+    font-size: 0.8rem;
+  }
+  
+  .video-status {
+    top: 0.5rem;
+    left: 0.5rem;
+  }
+  
+  .status-badge, .candidate-badge {
+    font-size: 0.6rem;
+    padding: 0.2rem 0.6rem;
+  }
+}
