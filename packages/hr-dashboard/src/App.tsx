@@ -1,6 +1,7 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Dashboard } from './pages/Dashboard';
 import { Login } from './pages/Login';
+import { Session } from './pages/Session';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -29,7 +30,7 @@ function AppRoutes() {
         path="/session/:sessionId"
         element={
           <ProtectedRoute>
-            <Dashboard />
+            <Session />
           </ProtectedRoute>
         }
       />

@@ -8,6 +8,13 @@ from unittest.mock import patch
 
 from src.api import app, register_agent
 from src.agents.echo_agent import EchoAgent
+import sys
+import os
+
+# Add common module to path
+sys.path.append(os.path.join(os.path.dirname(__file__), "../../.."))
+from packages.common.auth import create_access_token
+
 from src.base import AgentConfig
 
 
@@ -15,6 +22,15 @@ from src.base import AgentConfig
 def client():
     """Create test client for FastAPI app"""
     return TestClient(app)
+
+
+@pytest.fixture
+def service_token():
+    return create_access_token("test_service", "service")
+
+@pytest.fixture
+def admin_token():
+    return create_access_token("test_admin", "admin")
 
 
 @pytest.fixture
@@ -40,7 +56,7 @@ def echo_agent():
 class TestEchoAgentAPIIntegration:
     """Integration tests for ECHO agent with FastAPI"""
 
-    def test_execute_echo_via_api(self, client, echo_agent):
+    def test_execute_echo_via_api(self, client, echo_agent, service_token):
         """Test executing ECHO agent via API"""
         with patch.object(
             echo_agent,
@@ -69,7 +85,7 @@ class TestEchoAgentAPIIntegration:
                         "sample_rate": 44100,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
 
             assert response.status_code == 200
             data = response.json()
@@ -80,7 +96,7 @@ class TestEchoAgentAPIIntegration:
             assert "delay_score" in data["data"]
             assert data["data"]["delay_score"] == 25.5
 
-    def test_execute_echo_invalid_input(self, client, echo_agent):
+    def test_execute_echo_invalid_input(self, client, echo_agent, service_token):
         """Test executing ECHO agent with invalid input via API"""
         response = client.post(
             "/execute",
@@ -99,21 +115,21 @@ class TestEchoAgentAPIIntegration:
                     "sample_rate": 44100,
                 },
             },
-        )
+            headers={"Authorization": f"Bearer {service_token}"})
 
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "error"
         assert data["error_message"] == "Input validation failed"
 
-    def test_list_agents_includes_echo(self, client, echo_agent):
+    def test_list_agents_includes_echo(self, client, echo_agent, service_token):
         """Test that ECHO agent appears in agent list"""
-        response = client.get("/agents")
+        response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "echo_integration" in data["agents"]
 
-    def test_get_echo_stats(self, client, echo_agent):
+    def test_get_echo_stats(self, client, echo_agent, service_token):
         """Test getting ECHO agent statistics"""
         # Execute agent once to generate stats
         with patch.object(
@@ -143,17 +159,18 @@ class TestEchoAgentAPIIntegration:
                         "sample_rate": 44100,
                     },
                 },
+                headers={"Authorization": f"Bearer {service_token}"}
             )
 
         # Get stats
-        response = client.get("/agents/echo_integration/stats")
+        response = client.get("/agents/echo_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agent_id"] == "echo_integration"
         assert data["execution_count"] >= 1
         assert data["error_rate"] >= 0.0
 
-    def test_reset_echo_stats(self, client, echo_agent):
+    def test_reset_echo_stats(self, client, echo_agent, admin_token):
         """Test resetting ECHO agent statistics"""
         # Execute agent once
         with patch.object(
@@ -183,21 +200,22 @@ class TestEchoAgentAPIIntegration:
                         "sample_rate": 44100,
                     },
                 },
+                headers={"Authorization": f"Bearer {admin_token}"}
             )
 
         # Reset stats
-        response = client.post("/agents/echo_integration/reset")
+        response = client.post("/agents/echo_integration/reset", headers={"Authorization": f"Bearer {admin_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "Statistics reset" in data["message"]
 
         # Verify stats are reset
-        response = client.get("/agents/echo_integration/stats")
+        response = client.get("/agents/echo_integration/stats", headers={"Authorization": f"Bearer {admin_token}"})
         data = response.json()
         assert data["execution_count"] == 0
         assert data["error_count"] == 0
 
-    def test_execute_nonexistent_agent(self, client):
+    def test_execute_nonexistent_agent(self, client, service_token):
         """Test executing non-existent agent"""
         response = client.post(
             "/execute",
@@ -216,7 +234,7 @@ class TestEchoAgentAPIIntegration:
                     "sample_rate": 44100,
                 },
             },
-        )
+            headers={"Authorization": f"Bearer {service_token}"})
 
         assert response.status_code == 404
         data = response.json()
@@ -226,7 +244,7 @@ class TestEchoAgentAPIIntegration:
 class TestEchoAgentEndToEnd:
     """End-to-end tests for ECHO agent workflow"""
 
-    def test_full_echo_workflow(self, client, echo_agent):
+    def test_full_echo_workflow(self, client, echo_agent, service_token):
         """Test complete ECHO agent workflow"""
         with patch.object(
             echo_agent,
@@ -239,7 +257,7 @@ class TestEchoAgentEndToEnd:
             },
         ):
             # Step 1: Check agent is registered
-            list_response = client.get("/agents")
+            list_response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
             assert "echo_integration" in list_response.json()["agents"]
 
             # Step 2: Execute agent with valid data
@@ -260,13 +278,13 @@ class TestEchoAgentEndToEnd:
                         "sample_rate": 44100,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
             assert execute_response.status_code == 200
             result = execute_response.json()
             assert result["status"] == "completed"
 
             # Step 3: Verify stats updated
-            stats_response = client.get("/agents/echo_integration/stats")
+            stats_response = client.get("/agents/echo_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
             stats = stats_response.json()
             assert stats["execution_count"] == 1
 
@@ -298,12 +316,13 @@ class TestEchoAgentEndToEnd:
                             "sample_rate": 48000,
                         },
                     },
+                    headers={"Authorization": f"Bearer {service_token}"}
                 )
                 assert execute_response2.status_code == 200
                 result2 = execute_response2.json()
                 assert result2["score"] > 0.7  # High delay
 
             # Step 5: Verify stats updated again
-            stats_response2 = client.get("/agents/echo_integration/stats")
+            stats_response2 = client.get("/agents/echo_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
             stats2 = stats_response2.json()
             assert stats2["execution_count"] == 2

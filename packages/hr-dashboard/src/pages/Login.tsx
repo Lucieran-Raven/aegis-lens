@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 
 export function Login() {
   const [username, setUsername] = useState('');
@@ -7,6 +8,7 @@ export function Login() {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const navigate = useNavigate();
+  const { login } = useAuth();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,9 +31,8 @@ export function Login() {
 
       const data = await response.json();
       
-      // Store token in memory (for production, use httpOnly cookies)
-      localStorage.setItem('auth_token', data.access_token);
-      localStorage.setItem('user', JSON.stringify(data.user));
+      // Use AuthContext to handle login (updates React state + localStorage)
+      login(data.access_token, data.user);
 
       // Redirect to dashboard
       navigate('/');
@@ -96,10 +97,6 @@ export function Login() {
               {isLoading ? 'Logging in...' : 'Login'}
             </button>
           </form>
-
-          <div className="mt-6 text-center text-sm text-gray-500">
-            <p>For demo purposes, any username/password combination will work.</p>
-          </div>
         </div>
       </div>
     </div>

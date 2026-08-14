@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import App from '../App';
+import { AuthProvider } from '../contexts/AuthContext';
 
 vi.mock('../hooks/useWebSocket', () => ({
   useWebSocket: () => ({
@@ -17,9 +18,11 @@ describe('Integration Tests', () => {
 
   it('renders the dashboard page', () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </AuthProvider>
     );
 
     expect(screen.getByText('HR Dashboard')).toBeInTheDocument();
@@ -27,9 +30,11 @@ describe('Integration Tests', () => {
 
   it('navigates to dashboard route', () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </AuthProvider>
     );
 
     expect(screen.getByText('Candidates')).toBeInTheDocument();
@@ -37,9 +42,11 @@ describe('Integration Tests', () => {
 
   it('displays all dashboard components', () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </AuthProvider>
     );
 
     expect(screen.getByText('Trust Score')).toBeInTheDocument();
@@ -59,9 +66,11 @@ describe('Integration Tests', () => {
 
   it('shows connection status indicator', () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </AuthProvider>
     );
 
     expect(screen.getByText(/Connection/i)).toBeInTheDocument();
@@ -69,9 +78,11 @@ describe('Integration Tests', () => {
 
   it('handles candidate selection in sidebar', async () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </AuthProvider>
     );
 
     const candidateButtons = screen.getAllByRole('button');
@@ -80,9 +91,11 @@ describe('Integration Tests', () => {
 
   it('displays header with session and alert counts', () => {
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </AuthProvider>
     );
 
     expect(screen.getByText('Active Sessions')).toBeInTheDocument();

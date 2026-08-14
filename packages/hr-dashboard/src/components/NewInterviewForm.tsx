@@ -20,7 +20,11 @@ export function NewInterviewForm({ onSuccess, onCancel }: NewInterviewFormProps)
     setError(null);
 
     try {
-      const hrUserId = localStorage.getItem('user_id') || 'hr_user';
+      // Get user ID from AuthContext storage
+      const userStr = localStorage.getItem('user');
+      const user = userStr ? JSON.parse(userStr) : null;
+      const hrUserId = user?.id || 'hr_user';
+      
       const request: CreateSessionRequest = {
         candidate_name: candidateName,
         hr_user_id: hrUserId,

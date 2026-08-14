@@ -5,6 +5,12 @@ Unit tests for FastAPI application
 import pytest
 from fastapi.testclient import TestClient
 from typing import Dict, Any
+import sys
+import os
+
+# Add common module to path
+sys.path.append(os.path.join(os.path.dirname(__file__), '../../..'))
+from packages.common.auth import create_access_token
 
 from src.api import app, register_agent, unregister_agent, agent_registry
 from src.base import BaseAgent, AgentConfig, AgentResult, AgentStatus, AgentPriority
@@ -37,6 +43,15 @@ def client():
 
 
 @pytest.fixture
+def service_token():
+    return create_access_token("test_service", "service")
+
+@pytest.fixture
+def admin_token():
+    return create_access_token("test_admin", "admin")
+
+
+@pytest.fixture
 def mock_agent():
     """Create mock agent for testing"""
     config = AgentConfig(agent_id="test_agent")
@@ -63,7 +78,7 @@ class TestHealthCheck:
 class TestAgentExecution:
     """Tests for agent execution endpoint"""
 
-    def test_execute_agent_success(self, client, mock_agent):
+    def test_execute_agent_success(self, client, mock_agent, service_token):
         """Test successful agent execution"""
         request = {
             "config": {
@@ -77,7 +92,7 @@ class TestAgentExecution:
             },
             "input_data": {"test_key": "test_value"},
         }
-        response = client.post("/execute", json=request)
+        response = client.post("/execute", json=request, headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agent_id"] == "test_agent"
@@ -88,7 +103,7 @@ class TestAgentExecution:
         assert data["execution_time_ms"] >= 0
         assert "timestamp" in data
 
-    def test_execute_agent_not_found(self, client):
+    def test_execute_agent_not_found(self, client, service_token):
         """Test execution with non-existent agent"""
         request = {
             "config": {
@@ -97,12 +112,12 @@ class TestAgentExecution:
             },
             "input_data": {"test_key": "test_value"},
         }
-        response = client.post("/execute", json=request)
+        response = client.post("/execute", json=request, headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 404
         data = response.json()
         assert "not registered" in data["detail"].lower()
 
-    def test_execute_agent_invalid_input(self, client, mock_agent):
+    def test_execute_agent_invalid_input(self, client, mock_agent, service_token):
         """Test execution with invalid input"""
         request = {
             "config": {
@@ -111,7 +126,7 @@ class TestAgentExecution:
             },
             "input_data": {"invalid_key": "value"},
         }
-        response = client.post("/execute", json=request)
+        response = client.post("/execute", json=request, headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "error"
@@ -119,7 +134,7 @@ class TestAgentExecution:
         assert data["confidence"] == 0.0
         assert "validation" in data["error_message"].lower()
 
-    def test_execute_agent_invalid_config(self, client):
+    def test_execute_agent_invalid_config(self, client, service_token):
         """Test execution with invalid configuration"""
         request = {
             "config": {
@@ -129,12 +144,12 @@ class TestAgentExecution:
             },
             "input_data": {"test_key": "test_value"},
         }
-        response = client.post("/execute", json=request)
+        response = client.post("/execute", json=request, headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 400
         data = response.json()
         assert "invalid configuration" in data["detail"].lower()
 
-    def test_execute_agent_priority_variations(self, client, mock_agent):
+    def test_execute_agent_priority_variations(self, client, mock_agent, service_token):
         """Test execution with different priority levels"""
         priorities = ["low", "medium", "high", "critical"]
         for priority in priorities:
@@ -145,26 +160,26 @@ class TestAgentExecution:
                 },
                 "input_data": {"test_key": "test_value"},
             }
-            response = client.post("/execute", json=request)
+            response = client.post("/execute", json=request, headers={"Authorization": f"Bearer {service_token}"})
             assert response.status_code == 200
 
 
 class TestListAgents:
     """Tests for list agents endpoint"""
 
-    def test_list_agents_empty(self, client):
+    def test_list_agents_empty(self, client, service_token):
         """Test listing agents when none registered"""
         # Clear registry
         agent_registry.clear()
-        response = client.get("/agents")
+        response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agents"] == []
         assert data["count"] == 0
 
-    def test_list_agents_with_registered(self, client, mock_agent):
+    def test_list_agents_with_registered(self, client, mock_agent, service_token):
         """Test listing agents with registered agent"""
-        response = client.get("/agents")
+        response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "test_agent" in data["agents"]
@@ -174,12 +189,12 @@ class TestListAgents:
 class TestAgentStats:
     """Tests for agent statistics endpoint"""
 
-    def test_get_agent_stats(self, client, mock_agent):
+    def test_get_agent_stats(self, client, mock_agent, service_token):
         """Test getting agent statistics"""
         # Execute agent to generate stats
         mock_agent.execute({"test_key": "value"})
 
-        response = client.get("/agents/test_agent/stats")
+        response = client.get("/agents/test_agent/stats", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agent_id"] == "test_agent"
@@ -187,9 +202,9 @@ class TestAgentStats:
         assert data["error_count"] >= 0
         assert 0.0 <= data["error_rate"] <= 1.0
 
-    def test_get_agent_stats_not_found(self, client):
+    def test_get_agent_stats_not_found(self, client, service_token):
         """Test getting stats for non-existent agent"""
-        response = client.get("/agents/non_existent/stats")
+        response = client.get("/agents/non_existent/stats", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 404
         data = response.json()
         assert "not registered" in data["detail"].lower()
@@ -198,14 +213,14 @@ class TestAgentStats:
 class TestResetAgentStats:
     """Tests for reset agent stats endpoint"""
 
-    def test_reset_agent_stats(self, client, mock_agent):
+    def test_reset_agent_stats(self, client, mock_agent, admin_token):
         """Test resetting agent statistics"""
         # Execute agent to generate stats
         mock_agent.execute({"test_key": "value"})
         mock_agent.execute({"test_key": "value"})
 
         # Reset stats
-        response = client.post("/agents/test_agent/reset")
+        response = client.post("/agents/test_agent/reset", headers={"Authorization": f"Bearer {admin_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agent_id"] == "test_agent"
@@ -216,9 +231,9 @@ class TestResetAgentStats:
         assert stats["execution_count"] == 0
         assert stats["error_count"] == 0
 
-    def test_reset_agent_stats_not_found(self, client):
+    def test_reset_agent_stats_not_found(self, client, admin_token):
         """Test resetting stats for non-existent agent"""
-        response = client.post("/agents/non_existent/reset")
+        response = client.post("/agents/non_existent/reset", headers={"Authorization": f"Bearer {admin_token}"})
         assert response.status_code == 404
         data = response.json()
         assert "not registered" in data["detail"].lower()

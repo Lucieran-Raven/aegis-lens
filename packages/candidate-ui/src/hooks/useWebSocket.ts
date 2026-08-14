@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { useConnectionStore } from '../store/useSessionStore';
 
 interface WebSocketConfig {
   url: string;
@@ -26,58 +27,60 @@ export function useWebSocket(config: WebSocketConfig) {
   const reconnectTimeoutRef = useRef<number | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const maxReconnectAttempts = 5;
+  const setWebsocketConnected = useConnectionStore((state) => state.setWebsocketConnected);
+
+  // Use refs for callbacks to avoid recreating connect function
+  const configRef = useRef(config);
+  configRef.current = config;
 
   const connect = useCallback(() => {
     try {
       setState((prev) => ({ ...prev, isConnecting: true, error: null }));
 
-      const ws = new WebSocket(`${config.url}?sessionId=${config.sessionId}`);
+      const ws = new WebSocket(`${configRef.current.url}?sessionId=${configRef.current.sessionId}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
-        console.log('WebSocket connected');
         setState((prev) => ({
           ...prev,
           isConnected: true,
           isConnecting: false,
           error: null,
         }));
+        setWebsocketConnected(true);
         reconnectAttemptsRef.current = 0;
-        config.onConnect?.();
+        configRef.current.onConnect?.();
       };
 
       ws.onclose = (event) => {
-        console.log('WebSocket disconnected:', event.code, event.reason);
         setState((prev) => ({
           ...prev,
           isConnected: false,
           isConnecting: false,
         }));
-        config.onDisconnect?.();
+        setWebsocketConnected(false);
+        configRef.current.onDisconnect?.();
 
         // Attempt reconnection if not manually closed
         if (event.code !== 1000 && reconnectAttemptsRef.current < maxReconnectAttempts) {
           const delay = Math.min(1000 * Math.pow(2, reconnectAttemptsRef.current), 30000);
           reconnectAttemptsRef.current++;
-          console.log(`Reconnecting in ${delay}ms (attempt ${reconnectAttemptsRef.current})`);
           reconnectTimeoutRef.current = window.setTimeout(connect, delay);
         }
       };
 
       ws.onerror = (event) => {
-        console.error('WebSocket error:', event);
         setState((prev) => ({
           ...prev,
           error: 'Connection error',
         }));
-        config.onError?.(event);
+        configRef.current.onError?.(event);
       };
 
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          console.log('WebSocket message received:', data);
-          config.onMessage?.(data);
+          configRef.current.onMessage?.(data);
         } catch (error) {
           console.error('Error parsing WebSocket message:', error);
         }
@@ -90,7 +93,7 @@ export function useWebSocket(config: WebSocketConfig) {
         error: error instanceof Error ? error.message : 'Connection failed',
       }));
     }
-  }, [config]);
+  }, []);
 
   const disconnect = useCallback(() => {
     if (reconnectTimeoutRef.current) {
@@ -128,7 +131,7 @@ export function useWebSocket(config: WebSocketConfig) {
     return () => {
       disconnect();
     };
-  }, [connect, disconnect]);
+  }, []);
 
   return {
     ...state,

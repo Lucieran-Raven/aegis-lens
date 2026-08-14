@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-aegis}
       POSTGRES_USER: ${POSTGRES_USER:-aegis}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks:
@@ -25,7 +25,7 @@ services:
     environment:
       POSTGRES_DB: ${TIMESCALE_DB:-aegis_metrics}
       POSTGRES_USER: ${TIMESCALE_USER:-aegis}
-      POSTGRES_PASSWORD: ${TIMESCALE_PASSWORD}
+      POSTGRES_PASSWORD: ${TIMESCALE_PASSWORD:?TIMESCALE_PASSWORD must be set}
     volumes:
       - timescale-data:/var/lib/postgresql/data
     networks:
@@ -41,7 +41,7 @@ services:
     image: neo4j:5
     container_name: aegis-neo4j-prod
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set}
       NEO4J_dbms_memory_heap_initial__size: 2g
       NEO4J_dbms_memory_heap_max__size: 2g
     volumes:
@@ -58,7 +58,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: aegis-redis-prod
-    command: redis-server --requirepass ${REDIS_PASSWORD}
+    command: redis-server --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     volumes:
       - redis-data:/data
     networks:
@@ -75,10 +75,11 @@ services:
       context: ./packages/agents
       dockerfile: docker/Dockerfile
     container_name: aegis-agents-prod
+    hostname: agents
     environment:
       - AGENT_PORT=8081
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
-      - POSTGRES_URL=postgresql://${POSTGRES_USER:-aegis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aegis}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@aegis-redis-prod:6379
+      - POSTGRES_URL=postgresql://${POSTGRES_USER:-aegis}:${POSTGRES_PASSWORD}@aegis-postgres-prod:5432/${POSTGRES_DB:-aegis}
       - APP_ENV=production
       - REDIS_ENABLED=true
     networks:
@@ -100,15 +101,16 @@ services:
       context: ./packages/orchestrator
       dockerfile: docker/Dockerfile
     container_name: aegis-orchestrator-prod
+    hostname: orchestrator
     environment:
       - ORCHESTRATOR_PORT=8082
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
-      - POSTGRES_URL=postgresql://${POSTGRES_USER:-aegis}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aegis}
-      - AGENTS_URL=http://agents:8081
-      - TIMESCALE_URL=postgresql://${TIMESCALE_USER:-aegis}:${TIMESCALE_PASSWORD}@timescaledb:5432/${TIMESCALE_DB:-aegis_metrics}
-      - NEO4J_URL=bolt://neo4j:7687
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@aegis-redis-prod:6379
+      - POSTGRES_URL=postgresql://${POSTGRES_USER:-aegis}:${POSTGRES_PASSWORD}@aegis-postgres-prod:5432/${POSTGRES_DB:-aegis}
+      - AGENTS_URL=http://aegis-agents-prod:8081
+      - TIMESCALE_URL=postgresql://${TIMESCALE_USER:-aegis}:${TIMESCALE_PASSWORD}@aegis-timescale-prod:5432/${TIMESCALE_DB:-aegis_metrics}
+      - NEO4J_URL=bolt://aegis-neo4j-prod:7687
       - NEO4J_USER=neo4j
-      - NEO4J_PASSWORD=${NEO4J_PASSWORD}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:?NEO4J_PASSWORD must be set}
       - APP_ENV=production
     networks:
       - aegis-network
@@ -117,13 +119,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      neo4j:
-        condition: service_healthy
       timescaledb:
         condition: service_healthy
       agents:
         condition: service_healthy
     restart: unless-stopped
+    ports:
+      - "8082:8082"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8082/health"]
       interval: 30s
@@ -135,9 +137,12 @@ services:
       context: ./packages/signaling
       dockerfile: Dockerfile
     container_name: aegis-signaling-prod
+    hostname: signaling
     environment:
       - PORT=8083
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
+    ports:
+      - "8083:8083"
     networks:
       - aegis-network
     depends_on:
@@ -155,6 +160,7 @@ services:
       context: ./packages/candidate-ui
       dockerfile: Dockerfile
     container_name: aegis-candidate-ui-prod
+    hostname: candidate-ui
     environment:
       - VITE_API_URL=${CANDIDATE_API_URL:-https://api.aegislens.example.com}
       - VITE_SIGNALING_URL=${SIGNALING_URL:-https://signaling.aegislens.example.com}
@@ -170,6 +176,7 @@ services:
       context: ./packages/hr-dashboard
       dockerfile: Dockerfile
     container_name: aegis-hr-dashboard-prod
+    hostname: hr-dashboard
     environment:
       - VITE_API_URL=${DASHBOARD_API_URL:-https://api.aegislens.example.com}
       - VITE_SIGNALING_URL=${SIGNALING_URL:-https://signaling.aegislens.example.com}

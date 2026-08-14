@@ -8,6 +8,13 @@ from unittest.mock import patch
 
 from src.api import app, register_agent
 from src.agents.lipsync_agent import LipsyncAgent
+import sys
+import os
+
+# Add common module to path
+sys.path.append(os.path.join(os.path.dirname(__file__), "../../.."))
+from packages.common.auth import create_access_token
+
 from src.base import AgentConfig
 
 
@@ -15,6 +22,15 @@ from src.base import AgentConfig
 def client():
     """Create test client for FastAPI app"""
     return TestClient(app)
+
+
+@pytest.fixture
+def service_token():
+    return create_access_token("test_service", "service")
+
+@pytest.fixture
+def admin_token():
+    return create_access_token("test_admin", "admin")
 
 
 @pytest.fixture
@@ -40,7 +56,7 @@ def lipsync_agent():
 class TestLipsyncAgentAPIIntegration:
     """Integration tests for LIPSYNC agent with FastAPI"""
 
-    def test_execute_lipsync_via_api(self, client, lipsync_agent):
+    def test_execute_lipsync_via_api(self, client, lipsync_agent, service_token):
         """Test executing LIPSYNC agent via API"""
         with patch.object(
             lipsync_agent,
@@ -70,7 +86,7 @@ class TestLipsyncAgentAPIIntegration:
                         "sync_data": [[0, 10]] * 100,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
 
             assert response.status_code == 200
             data = response.json()
@@ -81,7 +97,7 @@ class TestLipsyncAgentAPIIntegration:
             assert "sync_score" in data["data"]
             assert data["data"]["sync_score"] == 85.5
 
-    def test_execute_lipsync_invalid_input(self, client, lipsync_agent):
+    def test_execute_lipsync_invalid_input(self, client, lipsync_agent, service_token):
         """Test executing LIPSYNC agent with invalid input via API"""
         response = client.post(
             "/execute",
@@ -101,21 +117,21 @@ class TestLipsyncAgentAPIIntegration:
                     "sync_data": [[0, 10]] * 5,
                 },
             },
-        )
+            headers={"Authorization": f"Bearer {service_token}"})
 
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "error"
         assert data["error_message"] == "Input validation failed"
 
-    def test_list_agents_includes_lipsync(self, client, lipsync_agent):
+    def test_list_agents_includes_lipsync(self, client, lipsync_agent, service_token):
         """Test that LIPSYNC agent appears in agent list"""
-        response = client.get("/agents")
+        response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "lipsync_integration" in data["agents"]
 
-    def test_get_lipsync_stats(self, client, lipsync_agent):
+    def test_get_lipsync_stats(self, client, lipsync_agent, service_token):
         """Test getting LIPSYNC agent statistics"""
         # Execute agent once to generate stats
         with patch.object(
@@ -146,17 +162,18 @@ class TestLipsyncAgentAPIIntegration:
                         "sync_data": [[0, 10]] * 100,
                     },
                 },
+                headers={"Authorization": f"Bearer {service_token}"}
             )
 
         # Get stats
-        response = client.get("/agents/lipsync_integration/stats")
+        response = client.get("/agents/lipsync_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agent_id"] == "lipsync_integration"
         assert data["execution_count"] >= 1
         assert data["error_rate"] >= 0.0
 
-    def test_reset_lipsync_stats(self, client, lipsync_agent):
+    def test_reset_lipsync_stats(self, client, lipsync_agent, admin_token):
         """Test resetting LIPSYNC agent statistics"""
         # Execute agent once
         with patch.object(
@@ -190,18 +207,18 @@ class TestLipsyncAgentAPIIntegration:
             )
 
         # Reset stats
-        response = client.post("/agents/lipsync_integration/reset")
+        response = client.post("/agents/lipsync_integration/reset", headers={"Authorization": f"Bearer {admin_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "Statistics reset" in data["message"]
 
         # Verify stats are reset
-        response = client.get("/agents/lipsync_integration/stats")
+        response = client.get("/agents/lipsync_integration/stats", headers={"Authorization": f"Bearer {admin_token}"})
         data = response.json()
         assert data["execution_count"] == 0
         assert data["error_count"] == 0
 
-    def test_execute_nonexistent_agent(self, client):
+    def test_execute_nonexistent_agent(self, client, service_token):
         """Test executing non-existent agent"""
         response = client.post(
             "/execute",
@@ -221,7 +238,7 @@ class TestLipsyncAgentAPIIntegration:
                     "sync_data": [[0, 10]] * 100,
                 },
             },
-        )
+            headers={"Authorization": f"Bearer {service_token}"})
 
         assert response.status_code == 404
         data = response.json()
@@ -231,7 +248,7 @@ class TestLipsyncAgentAPIIntegration:
 class TestLipsyncAgentEndToEnd:
     """End-to-end tests for LIPSYNC agent workflow"""
 
-    def test_full_lipsync_workflow(self, client, lipsync_agent):
+    def test_full_lipsync_workflow(self, client, lipsync_agent, service_token):
         """Test complete LIPSYNC agent workflow"""
         with patch.object(
             lipsync_agent,
@@ -244,7 +261,7 @@ class TestLipsyncAgentEndToEnd:
             },
         ):
             # Step 1: Check agent is registered
-            list_response = client.get("/agents")
+            list_response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
             assert "lipsync_integration" in list_response.json()["agents"]
 
             # Step 2: Execute agent with valid data
@@ -266,13 +283,13 @@ class TestLipsyncAgentEndToEnd:
                         "sync_data": [[0, 10]] * 150,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
             assert execute_response.status_code == 200
             result = execute_response.json()
             assert result["status"] == "completed"
 
             # Step 3: Verify stats updated
-            stats_response = client.get("/agents/lipsync_integration/stats")
+            stats_response = client.get("/agents/lipsync_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
             stats = stats_response.json()
             assert stats["execution_count"] == 1
 
@@ -305,12 +322,13 @@ class TestLipsyncAgentEndToEnd:
                             "sync_data": [[0, 12]] * 120,
                         },
                     },
+                    headers={"Authorization": f"Bearer {service_token}"}
                 )
                 assert execute_response2.status_code == 200
                 result2 = execute_response2.json()
                 assert result2["score"] < 0.3  # Low sync
 
             # Step 5: Verify stats updated again
-            stats_response2 = client.get("/agents/lipsync_integration/stats")
+            stats_response2 = client.get("/agents/lipsync_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
             stats2 = stats_response2.json()
             assert stats2["execution_count"] == 2

@@ -1,24 +1,62 @@
 import { useState } from 'react';
 import { useDashboardStore } from '../store/useDashboardStore';
 import { Play, Pause, Square, RotateCcw, Download, FileText, AlertCircle } from 'lucide-react';
+import { updateSessionStatus } from '../api/session';
 
 export function SessionControls() {
   const { selectedCandidate, updateCandidate } = useDashboardStore();
-  const [isRecording, setIsRecording] = useState(false);
-  const [isPaused, setIsPaused] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
 
-  const handleStartRecording = () => {
-    setIsRecording(true);
-    setIsPaused(false);
+  const isRecording = selectedCandidate?.status === 'interviewing' || selectedCandidate?.status === 'paused';
+  const isPaused = selectedCandidate?.status === 'paused';
+
+  const handleStartRecording = async () => {
+    if (!selectedCandidate) return;
+    
+    try {
+      setIsUpdating(true);
+      await updateSessionStatus(selectedCandidate.sessionId, 'in_progress');
+      updateCandidate(selectedCandidate.id, { status: 'interviewing' });
+    } catch (error) {
+      console.error('Failed to start recording:', error);
+      alert('Failed to start session. Please try again.');
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
-  const handlePauseRecording = () => {
-    setIsPaused(!isPaused);
+  const handlePauseRecording = async () => {
+    if (!selectedCandidate) return;
+    
+    try {
+      setIsUpdating(true);
+      const newStatus = isPaused ? 'in_progress' : 'paused';
+      await updateSessionStatus(selectedCandidate.sessionId, newStatus);
+      updateCandidate(selectedCandidate.id, { status: newStatus === 'in_progress' ? 'interviewing' : 'paused' as any });
+    } catch (error) {
+      console.error('Failed to pause/resume recording:', error);
+      alert('Failed to pause/resume session. Please try again.');
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
-  const handleStopRecording = () => {
-    setIsRecording(false);
-    setIsPaused(false);
+  const handleStopRecording = async () => {
+    if (!selectedCandidate) return;
+    
+    try {
+      setIsUpdating(true);
+      await updateSessionStatus(selectedCandidate.sessionId, 'completed');
+      updateCandidate(selectedCandidate.id, { 
+        status: 'completed',
+        endTime: new Date(),
+      });
+    } catch (error) {
+      console.error('Failed to stop recording:', error);
+      alert('Failed to stop session. Please try again.');
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
   const handleResetSession = () => {
@@ -46,12 +84,21 @@ export function SessionControls() {
     }
   };
 
-  const handleEndSession = () => {
+  const handleEndSession = async () => {
     if (selectedCandidate && confirm('Are you sure you want to end this session?')) {
-      updateCandidate(selectedCandidate.id, {
-        status: 'completed',
-        endTime: new Date(),
-      });
+      try {
+        setIsUpdating(true);
+        await updateSessionStatus(selectedCandidate.sessionId, 'completed');
+        updateCandidate(selectedCandidate.id, {
+          status: 'completed',
+          endTime: new Date(),
+        });
+      } catch (error) {
+        console.error('Failed to end session:', error);
+        alert('Failed to end session. Please try again.');
+      } finally {
+        setIsUpdating(false);
+      }
     }
   };
 
@@ -95,6 +142,7 @@ export function SessionControls() {
             <p className="text-xs text-gray-500 mb-1">Status</p>
             <span className={`badge ${
               selectedCandidate.status === 'interviewing' ? 'badge-success' :
+              selectedCandidate.status === 'paused' ? 'badge-warning' :
               selectedCandidate.status === 'completed' ? 'badge-info' :
               selectedCandidate.status === 'rejected' ? 'badge-danger' :
               'badge-warning'
@@ -124,7 +172,8 @@ export function SessionControls() {
         {!isRecording ? (
           <button
             onClick={handleStartRecording}
-            className="btn-success flex items-center justify-center gap-2"
+            disabled={isUpdating}
+            className="btn-success flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Play className="w-4 h-4" />
             Start
@@ -132,7 +181,8 @@ export function SessionControls() {
         ) : (
           <button
             onClick={handlePauseRecording}
-            className="btn-warning flex items-center justify-center gap-2"
+            disabled={isUpdating}
+            className="btn-warning flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Pause className="w-4 h-4" />
             {isPaused ? 'Resume' : 'Pause'}
@@ -141,7 +191,7 @@ export function SessionControls() {
 
         <button
           onClick={handleStopRecording}
-          disabled={!isRecording}
+          disabled={!isRecording || isUpdating}
           className="btn-danger flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Square className="w-4 h-4" />
@@ -150,7 +200,8 @@ export function SessionControls() {
 
         <button
           onClick={handleResetSession}
-          className="btn-secondary flex items-center justify-center gap-2"
+          disabled={isUpdating}
+          className="btn-secondary flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <RotateCcw className="w-4 h-4" />
           Reset
@@ -158,7 +209,8 @@ export function SessionControls() {
 
         <button
           onClick={handleExportReport}
-          className="btn-primary flex items-center justify-center gap-2"
+          disabled={isUpdating}
+          className="btn-primary flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Download className="w-4 h-4" />
           Export

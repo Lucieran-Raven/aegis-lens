@@ -2,6 +2,10 @@
 Integration tests for Agent Orchestrator with FastAPI service
 """
 
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'common'))
+
 import pytest
 from starlette.testclient import TestClient
 from unittest.mock import patch
@@ -17,6 +21,7 @@ from src.agents.echo_agent import EchoAgent
 from src.agents.iris_agent import IrisAgent
 from src.agents.lipsync_agent import LipsyncAgent
 from src.base import AgentConfig
+from packages.common.auth import create_access_token
 
 
 @pytest.fixture
@@ -399,10 +404,14 @@ class TestOrchestratorIntegration:
             assert len(result.agent_results) == 3
 
 
+@pytest.fixture
+def service_token():
+    return create_access_token("test_service", "service")
+
 class TestOrchestratorWithFastAPI:
     """Integration tests for orchestrator with FastAPI"""
 
-    def test_orchestrator_via_api(self, client, multi_agent_orchestrator):
+    def test_orchestrator_via_api(self, client, multi_agent_orchestrator, service_token):
         """Test executing orchestrator via API (individual agents)"""
         # Test that individual agents are accessible via API
         with patch.object(
@@ -432,16 +441,16 @@ class TestOrchestratorWithFastAPI:
                         "sample_rate": 44100,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
 
             assert response.status_code == 200
             data = response.json()
             assert data["agent_id"] == "chronos"
             assert data["status"] == "completed"
 
-    def test_list_all_agents(self, client, multi_agent_orchestrator):
+    def test_list_all_agents(self, client, multi_agent_orchestrator, service_token):
         """Test that all registered agents appear in agent list"""
-        response = client.get("/agents")
+        response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
 

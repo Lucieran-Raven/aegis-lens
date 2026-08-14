@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { Header } from '../Header';
 import { useDashboardStore } from '../../store/useDashboardStore';
+import { AuthProvider } from '../../contexts/AuthContext';
 
 vi.mock('../../store/useDashboardStore');
 
@@ -12,7 +13,11 @@ describe('Header', () => {
       intelligenceFeed: [],
     } as any);
 
-    render(<Header />);
+    render(
+      <AuthProvider>
+        <Header />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('HR Dashboard')).toBeInTheDocument();
   });
@@ -20,13 +25,17 @@ describe('Header', () => {
   it('displays active session count', () => {
     vi.mocked(useDashboardStore).mockReturnValue({
       candidates: [
-        { id: '1', name: 'John', email: 'john@example.com', role: 'Dev', status: 'interviewing' as const, trustScore: 85, sessionId: 's1' },
-        { id: '2', name: 'Jane', email: 'jane@example.com', role: 'Dev', status: 'interviewing' as const, trustScore: 90, sessionId: 's2' },
+        { id: '1', name: 'John', email: 'john@example.com', role: 'Dev', status: 'interviewing' as const, sessionId: 's1' },
+        { id: '2', name: 'Jane', email: 'jane@example.com', role: 'Dev', status: 'interviewing' as const, sessionId: 's2' },
       ],
       intelligenceFeed: [],
     } as any);
 
-    render(<Header />);
+    render(
+      <AuthProvider>
+        <Header />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('2')).toBeInTheDocument();
   });
@@ -41,7 +50,11 @@ describe('Header', () => {
       ],
     } as any);
 
-    render(<Header />);
+    render(
+      <AuthProvider>
+        <Header />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('2')).toBeInTheDocument();
   });
@@ -52,8 +65,13 @@ describe('Header', () => {
       intelligenceFeed: [],
     } as any);
 
-    render(<Header />);
+    render(
+      <AuthProvider>
+        <Header />
+      </AuthProvider>
+    );
     
-    expect(screen.getByText('0')).toBeInTheDocument();
+    const zeros = screen.getAllByText('0');
+    expect(zeros).toHaveLength(2); // Both active sessions and alert count should be 0
   });
 });

@@ -9,7 +9,6 @@ export function AgentStatus() {
     { name: 'Echo', description: 'Voice Analysis' },
     { name: 'Iris', description: 'Lip Sync Detection' },
     { name: 'Lipsync', description: 'Audio-Video Sync' },
-    { name: 'Oracle', description: 'Fact Checking' },
   ];
 
   const getStatusIcon = (status: string) => {

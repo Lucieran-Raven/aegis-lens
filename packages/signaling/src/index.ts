@@ -120,7 +120,7 @@ function checkRateLimit(client: Client): boolean {
 }
 
 // Clean up expired rooms
-function cleanupExpiredRooms() {
+async function cleanupExpiredRooms() {
   const now = Date.now();
   for (const [roomId, room] of rooms.entries()) {
     if (now - room.createdAt > ROOM_TTL_MS) {
@@ -176,43 +176,13 @@ const wss = new WebSocketServer({
 });
 
 wss.on('connection', (ws: WebSocket, req) => {
-  // Extract token from query parameters
-  const url = new URL(req.url || '', `http://${req.headers.host}`);
-  const token = url.searchParams.get('token');
-  
-  if (!token) {
-    log('warn', 'Connection rejected: no token provided');
-    ws.close(1008, 'Authentication required');
-    return;
-  }
-  
-  const authResult = validateToken(token);
-  if (!authResult.valid) {
-    log('warn', 'Connection rejected: invalid token');
-    ws.close(1008, 'Invalid token');
-    return;
-  }
-  
   const clientId = generateClientId();
-  const client: Client = {
-    id: clientId,
-    socket: ws,
-    userId: authResult.userId,
-    role: authResult.role,
-    joinedAt: Date.now(),
-    messageCount: 0,
-    lastMessageTime: Date.now()
-  };
+  let isAuthenticated = false;
+  let authResult: { valid: boolean; userId?: string; role?: string } | null = null;
   
-  clients.set(clientId, client);
-  log('info', 'Client connected', { clientId, userId: authResult.userId, role: authResult.role });
+  log('info', 'WebSocket connection established, waiting for auth', { clientId });
   
-  ws.send(JSON.stringify({ 
-    type: 'connected', 
-    clientId,
-    timestamp: new Date().toISOString()
-  }));
-  
+  // Wait for first message containing auth token
   ws.on('message', (data: Buffer) => {
     // Check message size
     if (data.length > MAX_MESSAGE_SIZE) {
@@ -222,39 +192,76 @@ wss.on('connection', (ws: WebSocket, req) => {
     }
     
     // Parse message with error handling
-    let message: any;
     try {
-      message = JSON.parse(data.toString());
+      const message = JSON.parse(data.toString());
+      
+      // Handle authentication message
+      if (message.type === 'auth' && !isAuthenticated) {
+        const token = message.token;
+        
+        if (!token) {
+          log('warn', 'Auth rejected: no token provided', { clientId });
+          ws.close(1008, 'Authentication required');
+          return;
+        }
+        
+        authResult = validateToken(token);
+        if (!authResult.valid) {
+          log('warn', 'Auth rejected: invalid token', { clientId });
+          ws.close(1008, 'Invalid token');
+          return;
+        }
+        
+        isAuthenticated = true;
+        
+        const client: Client = {
+          id: clientId,
+          socket: ws,
+          userId: authResult.userId,
+          role: authResult.role,
+          joinedAt: Date.now(),
+          messageCount: 0,
+          lastMessageTime: Date.now()
+        };
+        
+        clients.set(clientId, client);
+        log('info', 'Client authenticated', { clientId, userId: authResult.userId, role: authResult.role });
+        
+        ws.send(JSON.stringify({ 
+          type: 'connected', 
+          clientId,
+          timestamp: new Date().toISOString()
+        }));
+        return;
+      }
+      
+      // Reject non-auth messages before authentication
+      if (!isAuthenticated) {
+        log('warn', 'Message rejected: not authenticated', { clientId });
+        ws.send(JSON.stringify({ type: 'error', message: 'Authentication required' }));
+        return;
+      }
+      
+      // Process authenticated messages
+      handleMessage(clientId, message);
+      
     } catch (error) {
-      log('warn', 'Invalid JSON message', { clientId, error });
-      ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON' }));
-      return;
-    }
-    
-    // Validate message schema
-    if (!validateMessage(message)) {
-      log('warn', 'Invalid message schema', { clientId, message });
+      log('error', 'Failed to parse message', { clientId, error });
       ws.send(JSON.stringify({ type: 'error', message: 'Invalid message format' }));
-      return;
     }
-    
-    // Check rate limits
-    if (!checkRateLimit(client)) {
-      log('warn', 'Rate limit exceeded', { clientId });
-      ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
-      return;
-    }
-    
-    handleMessage(clientId, message);
   });
   
   ws.on('close', () => {
-    const client = clients.get(clientId);
-    if (client && client.roomId) {
-      leaveRoom(clientId, client.roomId);
+    if (isAuthenticated) {
+      const client = clients.get(clientId);
+      if (client && client.roomId) {
+        leaveRoom(clientId, client.roomId);
+      }
+      clients.delete(clientId);
+      log('info', 'Client disconnected', { clientId });
+    } else {
+      log('info', 'Unauthenticated client disconnected', { clientId });
     }
-    clients.delete(clientId);
-    log('info', 'Client disconnected', { clientId });
   });
   
   ws.on('error', (error) => {
@@ -262,7 +269,7 @@ wss.on('connection', (ws: WebSocket, req) => {
   });
 });
 
-function handleMessage(clientId: string, message: SignalingMessage) {
+async function handleMessage(clientId: string, message: SignalingMessage) {
   const client = clients.get(clientId);
   if (!client) return;
   
@@ -315,7 +322,7 @@ function handleMessage(clientId: string, message: SignalingMessage) {
   }
 }
 
-function joinRoom(clientId: string, roomId: string, token: string) {
+async function joinRoom(clientId: string, roomId: string, token: string) {
   const client = clients.get(clientId);
   if (!client) return;
   
@@ -439,7 +446,7 @@ function broadcastToRoom(roomId: string, message: any, excludeClientId?: string)
 }
 
 // Start cleanup interval
-setInterval(cleanupExpiredRooms, 60000); // Run every minute
+setInterval(() => cleanupExpiredRooms().catch(err => log('error', 'Error in cleanup interval', err)), 60000); // Run every minute
 
 // Initialize Redis and subscribe to session events
 async function initializeRedis() {
@@ -459,7 +466,7 @@ async function initializeRedis() {
     // Subscribe to session creation events from orchestrator
     const subscriber = redisClient.duplicate();
     await subscriber.connect();
-    await subscriber.subscribe('session_created', (message) => {
+    await subscriber.subscribe('session_created', async (message) => {
       try {
         const session = JSON.parse(message);
         log('info', 'Received session creation event', { session_id: session.session_id });

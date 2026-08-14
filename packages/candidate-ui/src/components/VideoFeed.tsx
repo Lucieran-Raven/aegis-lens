@@ -12,10 +12,16 @@ export function VideoFeed({ stream, muted = false, className = '', placeholder =
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [hasError, setHasError] = useState(false);
+  const currentStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     const videoElement = videoRef.current;
     if (!videoElement) return;
+
+    // Only update if stream actually changed
+    if (stream === currentStreamRef.current) return;
+
+    currentStreamRef.current = stream;
 
     if (stream) {
       videoElement.srcObject = stream;
@@ -29,10 +35,12 @@ export function VideoFeed({ stream, muted = false, className = '', placeholder =
       videoElement.addEventListener('pause', handlePause);
       videoElement.addEventListener('error', handleError);
 
-      videoElement.play().catch((error) => {
-        console.error('Error playing video:', error);
-        setHasError(true);
-      });
+      // Only play if not already playing
+      if (videoElement.paused) {
+        videoElement.play().catch(() => {
+          setHasError(true);
+        });
+      }
 
       return () => {
         videoElement.removeEventListener('play', handlePlay);

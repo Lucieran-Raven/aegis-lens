@@ -5,6 +5,12 @@ Integration tests for CHRONOS Agent with FastAPI service
 import pytest
 from starlette.testclient import TestClient
 from unittest.mock import patch
+import sys
+import os
+
+# Add common module to path
+sys.path.append(os.path.join(os.path.dirname(__file__), '../../..'))
+from packages.common.auth import create_access_token
 
 from src.api import app, register_agent
 from src.agents.chronos_agent import ChronosAgent
@@ -15,6 +21,15 @@ from src.base import AgentConfig
 def client():
     """Create test client for FastAPI app"""
     return TestClient(app)
+
+
+@pytest.fixture
+def service_token():
+    return create_access_token("test_service", "service")
+
+@pytest.fixture
+def admin_token():
+    return create_access_token("test_admin", "admin")
 
 
 @pytest.fixture
@@ -40,7 +55,7 @@ def chronos_agent():
 class TestChronosAgentAPIIntegration:
     """Integration tests for CHRONOS agent with FastAPI"""
 
-    def test_execute_chronos_via_api(self, client, chronos_agent):
+    def test_execute_chronos_via_api(self, client, chronos_agent, service_token):
         """Test executing CHRONOS agent via API"""
         with patch.object(
             chronos_agent,
@@ -69,7 +84,7 @@ class TestChronosAgentAPIIntegration:
                         "sample_rate": 44100,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
 
             assert response.status_code == 200
             data = response.json()
@@ -80,7 +95,7 @@ class TestChronosAgentAPIIntegration:
             assert "jitter_score" in data["data"]
             assert data["data"]["jitter_score"] == 25.5
 
-    def test_execute_chronos_invalid_input(self, client, chronos_agent):
+    def test_execute_chronos_invalid_input(self, client, chronos_agent, service_token):
         """Test executing CHRONOS agent with invalid input via API"""
         response = client.post(
             "/execute",
@@ -99,21 +114,21 @@ class TestChronosAgentAPIIntegration:
                     "sample_rate": 44100,
                 },
             },
-        )
+            headers={"Authorization": f"Bearer {service_token}"})
 
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "error"
         assert data["error_message"] == "Input validation failed"
 
-    def test_list_agents_includes_chronos(self, client, chronos_agent):
+    def test_list_agents_includes_chronos(self, client, chronos_agent, service_token):
         """Test that CHRONOS agent appears in agent list"""
-        response = client.get("/agents")
+        response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "chronos_integration" in data["agents"]
 
-    def test_get_chronos_stats(self, client, chronos_agent):
+    def test_get_chronos_stats(self, client, chronos_agent, service_token):
         """Test getting CHRONOS agent statistics"""
         # Execute agent once to generate stats
         with patch.object(
@@ -143,17 +158,18 @@ class TestChronosAgentAPIIntegration:
                         "sample_rate": 44100,
                     },
                 },
+                headers={"Authorization": f"Bearer {service_token}"}
             )
 
         # Get stats
-        response = client.get("/agents/chronos_integration/stats")
+        response = client.get("/agents/chronos_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
         assert response.status_code == 200
         data = response.json()
         assert data["agent_id"] == "chronos_integration"
         assert data["execution_count"] >= 1
         assert data["error_rate"] >= 0.0
 
-    def test_reset_chronos_stats(self, client, chronos_agent):
+    def test_reset_chronos_stats(self, client, chronos_agent, admin_token):
         """Test resetting CHRONOS agent statistics"""
         # Execute agent once
         with patch.object(
@@ -183,21 +199,22 @@ class TestChronosAgentAPIIntegration:
                         "sample_rate": 44100,
                     },
                 },
+                headers={"Authorization": f"Bearer {admin_token}"}
             )
 
         # Reset stats
-        response = client.post("/agents/chronos_integration/reset")
+        response = client.post("/agents/chronos_integration/reset", headers={"Authorization": f"Bearer {admin_token}"})
         assert response.status_code == 200
         data = response.json()
         assert "Statistics reset" in data["message"]
 
         # Verify stats are reset
-        response = client.get("/agents/chronos_integration/stats")
+        response = client.get("/agents/chronos_integration/stats", headers={"Authorization": f"Bearer {admin_token}"})
         data = response.json()
         assert data["execution_count"] == 0
         assert data["error_count"] == 0
 
-    def test_execute_nonexistent_agent(self, client):
+    def test_execute_nonexistent_agent(self, client, service_token):
         """Test executing non-existent agent"""
         response = client.post(
             "/execute",
@@ -216,7 +233,7 @@ class TestChronosAgentAPIIntegration:
                     "sample_rate": 44100,
                 },
             },
-        )
+            headers={"Authorization": f"Bearer {service_token}"})
 
         assert response.status_code == 404
         data = response.json()
@@ -226,7 +243,7 @@ class TestChronosAgentAPIIntegration:
 class TestChronosAgentEndToEnd:
     """End-to-end tests for CHRONOS agent workflow"""
 
-    def test_full_chronos_workflow(self, client, chronos_agent):
+    def test_full_chronos_workflow(self, client, chronos_agent, service_token):
         """Test complete CHRONOS agent workflow"""
         with patch.object(
             chronos_agent,
@@ -239,7 +256,7 @@ class TestChronosAgentEndToEnd:
             },
         ):
             # Step 1: Check agent is registered
-            list_response = client.get("/agents")
+            list_response = client.get("/agents", headers={"Authorization": f"Bearer {service_token}"})
             assert "chronos_integration" in list_response.json()["agents"]
 
             # Step 2: Execute agent with valid data
@@ -260,13 +277,13 @@ class TestChronosAgentEndToEnd:
                         "sample_rate": 44100,
                     },
                 },
-            )
+            headers={"Authorization": f"Bearer {service_token}"})
             assert execute_response.status_code == 200
             result = execute_response.json()
             assert result["status"] == "completed"
 
             # Step 3: Verify stats updated
-            stats_response = client.get("/agents/chronos_integration/stats")
+            stats_response = client.get("/agents/chronos_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
             stats = stats_response.json()
             assert stats["execution_count"] == 1
 
@@ -298,12 +315,13 @@ class TestChronosAgentEndToEnd:
                             "sample_rate": 48000,
                         },
                     },
+                    headers={"Authorization": f"Bearer {service_token}"}
                 )
                 assert execute_response2.status_code == 200
                 result2 = execute_response2.json()
                 assert result2["score"] > 0.7  # High jitter
 
             # Step 5: Verify stats updated again
-            stats_response2 = client.get("/agents/chronos_integration/stats")
+            stats_response2 = client.get("/agents/chronos_integration/stats", headers={"Authorization": f"Bearer {service_token}"})
             stats2 = stats_response2.json()
             assert stats2["execution_count"] == 2

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { useNavigate, useSearchParams, useParams } from 'react-router-dom';
 import { Video, Mic, Monitor, AlertCircle, CheckCircle } from 'lucide-react';
 import { useSessionStore, useMediaStore } from '../store/useSessionStore';
 import { lookupSessionByToken } from '../api/session';
@@ -7,6 +7,7 @@ import { lookupSessionByToken } from '../api/session';
 export function Join() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { inviteToken: paramInviteToken } = useParams<{ inviteToken: string }>();
   const [name, setName] = useState('');
   const [sessionId, setSessionId] = useState('');
   const [permissions, setPermissions] = useState({
@@ -23,8 +24,21 @@ export function Join() {
   const setCameraStream = useMediaStore((state) => state.setCameraStream);
   const setMicrophoneStream = useMediaStore((state) => state.setMicrophoneStream);
 
-  // Check for invite token in URL
-  const inviteToken = searchParams.get('token');
+  // Check for invite token in URL (from param or search param)
+  const inviteToken = paramInviteToken || searchParams.get('token');
+
+  // Auto-fill name from invite token when available
+  useEffect(() => {
+    if (inviteToken) {
+      lookupSessionByToken(inviteToken)
+        .then(lookup => {
+          setName(lookup.candidate_name);
+        })
+        .catch(() => {
+          // Token invalid, but user can still enter name manually
+        });
+    }
+  }, [inviteToken]);
 
   const handleJoin = async () => {
     if (!name || !permissions.camera || !permissions.microphone) {
@@ -42,9 +56,6 @@ export function Join() {
       if (inviteToken) {
         const lookup = await lookupSessionByToken(inviteToken);
         finalSessionId = lookup.session_id;
-        if (!name) {
-          setName(lookup.candidate_name);
-        }
       } else if (!sessionId) {
         setError('Please provide a session ID or use an invite link');
         return;
@@ -215,7 +226,7 @@ export function Join() {
 
           <button
             onClick={handleJoin}
-            disabled={!name || !sessionId || !permissions.camera || !permissions.microphone || isValidating}
+            disabled={!name || (!inviteToken && !sessionId) || !permissions.camera || !permissions.microphone || isValidating}
             className="w-full btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isValidating ? (

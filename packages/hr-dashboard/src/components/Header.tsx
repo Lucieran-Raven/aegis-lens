@@ -6,6 +6,23 @@ export function Header() {
   const { candidates, intelligenceFeed } = useDashboardStore();
   const { user, logout } = useAuth();
   
+  // Get user name from localStorage if not in context
+  const getUserDisplayName = () => {
+    if (user?.id) {
+      const userStr = localStorage.getItem('user');
+      if (userStr) {
+        try {
+          const userData = JSON.parse(userStr);
+          return userData.full_name || user.id;
+        } catch {
+          return user.id;
+        }
+      }
+      return user.id;
+    }
+    return 'User';
+  };
+  
   const activeCandidates = candidates.filter(c => c.status === 'interviewing').length;
   const highSeverityAlerts = intelligenceFeed.filter(i => i.severity === 'high').length;
 
@@ -46,12 +63,12 @@ export function Header() {
 
           <div className="flex items-center gap-3">
             <div className="text-right">
-              <p className="text-sm font-medium text-gray-900">Welcome, {user?.id || 'User'}</p>
+              <p className="text-sm font-medium text-gray-900">Welcome, {getUserDisplayName()}</p>
               <p className="text-xs text-gray-500 capitalize">{user?.role || 'HR'}</p>
             </div>
             <div className="w-10 h-10 bg-primary-100 rounded-full flex items-center justify-center">
               <span className="text-sm font-medium text-primary-600">
-                {user?.id?.charAt(0).toUpperCase() || 'U'}
+                {getUserDisplayName().charAt(0).toUpperCase()}
               </span>
             </div>
             <button

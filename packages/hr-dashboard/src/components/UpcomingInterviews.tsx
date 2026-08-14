@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Calendar, Clock, User, Video, MoreVertical, Copy, Check } from 'lucide-react';
 import { listSessions, updateSessionStatus, type SessionResponse } from '../api/session';
 
 export function UpcomingInterviews() {
+  const navigate = useNavigate();
   const [sessions, setSessions] = useState<SessionResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -12,8 +14,12 @@ export function UpcomingInterviews() {
     setLoading(true);
     setError(null);
     try {
-      const hrUserId = localStorage.getItem('user_id') || 'hr_user';
-      const data = await listSessions(hrUserId, 'scheduled');
+      // Get user ID from AuthContext storage
+      const userStr = localStorage.getItem('user');
+      const user = userStr ? JSON.parse(userStr) : null;
+      const hrUserId = user?.id || 'hr_user';
+      
+      const data = await listSessions(hrUserId); // Get all sessions, not just scheduled
       setSessions(data);
     } catch (err) {
       console.error('Failed to load sessions:', err);
@@ -25,12 +31,25 @@ export function UpcomingInterviews() {
 
   useEffect(() => {
     loadSessions();
+
+    // Listen for session updates from WebSocket
+    const handleSessionUpdate = () => {
+      console.log('Session update event received, refreshing sessions');
+      loadSessions();
+    };
+
+    window.addEventListener('session_update', handleSessionUpdate);
+
+    return () => {
+      window.removeEventListener('session_update', handleSessionUpdate);
+    };
   }, []);
 
   const handleStartInterview = async (sessionId: string) => {
     try {
       await updateSessionStatus(sessionId, 'in_progress');
-      loadSessions();
+      // Navigate to the session monitoring page
+      navigate(`/session/${sessionId}`);
     } catch (err) {
       console.error('Failed to start interview:', err);
       alert('Failed to start interview');

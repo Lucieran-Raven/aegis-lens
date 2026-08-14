@@ -6,6 +6,7 @@ for storing verdicts, recommendations, and session data.
 """
 
 import logging
+import json
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
@@ -94,6 +95,27 @@ class PostgreSQLManager:
     async def initialize_tables(self) -> None:
         """Initialize database tables"""
         async with self.get_connection() as conn:
+            # Users table
+            try:
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        email VARCHAR(255) UNIQUE NOT NULL,
+                        password_hash VARCHAR(255) NOT NULL,
+                        full_name VARCHAR(255) NOT NULL,
+                        role VARCHAR(50) NOT NULL CHECK (role IN ('hr', 'admin')),
+                        is_active BOOLEAN DEFAULT true,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+                    )
+                """
+                )
+                await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+                await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)")
+            except Exception as e:
+                self.logger.warning(f"Users table creation warning: {e}")
+
             # Sessions table (updated for invite token system)
             try:
                 await conn.execute(
@@ -177,6 +199,76 @@ class PostgreSQLManager:
 
             self.logger.info("Database tables initialized")
 
+    async def verify_user_credentials(self, email: str, password: str) -> Optional[Dict[str, Any]]:
+        """
+        Verify user credentials against the users table.
+
+        Args:
+            email: User email
+            password: Plain text password to verify
+
+        Returns:
+            User dict if credentials are valid, None otherwise
+        """
+        async with self.get_connection() as conn:
+            try:
+                result = await conn.fetchrow(
+                    "SELECT id, email, password_hash, full_name, role, is_active FROM users WHERE email = $1",
+                    email
+                )
+                self.logger.info(f"User lookup for {email}: {'found' if result else 'not found'}")
+                if result:
+                    import bcrypt
+                    stored_hash = result['password_hash']
+                    self.logger.info(f"Attempting password verification for {email}")
+                    if bcrypt.checkpw(password.encode('utf-8'), stored_hash.encode('utf-8')):
+                        self.logger.info(f"Password verification successful for {email}")
+                        if result['is_active']:
+                            return {
+                                'id': str(result['id']),
+                                'email': result['email'],
+                                'full_name': result['full_name'],
+                                'role': result['role']
+                            }
+                        else:
+                            self.logger.warning(f"User {email} is inactive")
+                    else:
+                        self.logger.warning(f"Password verification failed for {email}")
+                return None
+            except Exception as e:
+                self.logger.error(f"Error verifying credentials: {e}")
+                return None
+
+    async def create_user(self, email: str, password: str, full_name: str, role: str = 'hr') -> Optional[str]:
+        """
+        Create a new user with hashed password.
+
+        Args:
+            email: User email
+            password: Plain text password
+            full_name: User's full name
+            role: User role (hr or admin)
+
+        Returns:
+            User ID if successful, None otherwise
+        """
+        import bcrypt
+        password_hash = bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
+        
+        async with self.get_connection() as conn:
+            try:
+                result = await conn.fetchrow(
+                    """INSERT INTO users (email, password_hash, full_name, role)
+                       VALUES ($1, $2, $3, $4)
+                       ON CONFLICT (email) DO UPDATE SET password_hash = $2, full_name = $3
+                       RETURNING id""",
+                    email, password_hash, full_name, role
+                )
+                return str(result['id']) if result else None
+            except Exception as e:
+                self.logger.error(f"Error creating user: {e}")
+                return None
+
     async def create_session(
         self,
         session_id: str,
@@ -203,6 +295,8 @@ class PostgreSQLManager:
             Session UUID
         """
         async with self.get_connection() as conn:
+            # Serialize metadata to JSON for storage
+            metadata_json = json.dumps(metadata or {})
             result = await conn.fetchrow(
                 """
                 INSERT INTO sessions (session_id, invite_token, candidate_name, hr_user_id, scheduled_time, duration_minutes, metadata)
@@ -215,7 +309,7 @@ class PostgreSQLManager:
                 hr_user_id,
                 scheduled_time,
                 duration_minutes,
-                metadata or {},
+                metadata_json,
             )
             return str(result["id"])
 
@@ -261,7 +355,17 @@ class PostgreSQLManager:
                 session_id,
             )
             if row:
-                return dict(row)
+                session = dict(row)
+                # Convert datetime objects to ISO strings for JSON serialization
+                if session.get('created_at'):
+                    session['created_at'] = session['created_at'].isoformat()
+                if session.get('scheduled_time'):
+                    session['scheduled_time'] = session['scheduled_time'].isoformat()
+                # Parse metadata string to dict if it's a string
+                if session.get('metadata') and isinstance(session['metadata'], str):
+                    import json
+                    session['metadata'] = json.loads(session['metadata'])
+                return session
             return None
 
     async def list_sessions(self, hr_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -291,7 +395,18 @@ class PostgreSQLManager:
                     ORDER BY created_at DESC
                     """
                 )
-            return [dict(row) for row in rows]
+            # Convert datetime objects to ISO format strings for JSON serialization
+            sessions = []
+            for row in rows:
+                session = dict(row)
+                if session.get('created_at'):
+                    session['created_at'] = session['created_at'].isoformat()
+                if session.get('scheduled_time'):
+                    session['scheduled_time'] = session['scheduled_time'].isoformat()
+                if session.get('metadata'):
+                    session['metadata'] = json.loads(session['metadata']) if isinstance(session['metadata'], str) else session['metadata']
+                sessions.append(session)
+            return sessions
 
     async def update_session_status(self, session_id: str, status: str) -> None:
         """

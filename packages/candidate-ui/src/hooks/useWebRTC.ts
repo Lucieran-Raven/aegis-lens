@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { useConnectionStore, useMediaStore } from '../store/useSessionStore';
+
+// Module-level flag to prevent StrictMode double-connection
+let isConnectingGlobally = false;
 
 interface WebRTCConfig {
   signalingUrl: string;
@@ -27,6 +31,23 @@ export function useWebRTC(config: WebRTCConfig) {
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
+  const configRef = useRef(config);
+  const isMountedRef = useRef(true);
+  const setWebrtcConnected = useConnectionStore((state) => state.setWebrtcConnected);
+  const setCameraStream = useMediaStore((state) => state.setCameraStream);
+
+  // Keep configRef updated when config changes
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  // Track mount status
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const createPeerConnection = useCallback(() => {
     const pc = new RTCPeerConnection({
@@ -39,16 +60,17 @@ export function useWebRTC(config: WebRTCConfig) {
     pc.onicecandidate = (event) => {
       if (event.candidate) {
         // Send ICE candidate via signaling server
-        console.log('ICE candidate:', event.candidate);
       }
     };
 
     pc.onconnectionstatechange = () => {
       console.log('Connection state:', pc.connectionState);
+      const connected = pc.connectionState === 'connected';
       setState((prev) => ({
         ...prev,
-        isConnected: pc.connectionState === 'connected',
+        isConnected: connected,
       }));
+      setWebrtcConnected(connected);
     };
 
     pc.ontrack = (event) => {
@@ -58,14 +80,51 @@ export function useWebRTC(config: WebRTCConfig) {
         remoteStream.addTrack(track);
       });
       setState((prev) => ({ ...prev, remoteStream }));
-      config.onStream?.(remoteStream);
+      configRef.current.onStream?.(remoteStream);
     };
 
     return pc;
-  }, [config]);
+  }, []);
 
   const connect = useCallback(async () => {
+    // Prevent StrictMode double-connection using module-level flag
+    if (isConnectingGlobally) {
+      return;
+    }
+
+    isConnectingGlobally = true;
+
+    // Prevent StrictMode double-connection: if we already have a stream, don't reconnect
+    if (localStreamRef.current && peerConnectionRef.current) {
+      console.log('Already connected, skipping duplicate connection');
+      isConnectingGlobally = false;
+      return;
+    }
+
+    // Clean up any existing connection before starting a new one
+    if (peerConnectionRef.current) {
+      peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+    }
+
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+
+    if (dataChannelRef.current) {
+      dataChannelRef.current.close();
+      dataChannelRef.current = null;
+    }
+
+    setWebrtcConnected(false);
+
     try {
+      if (!isMountedRef.current) {
+        isConnectingGlobally = false;
+        return;
+      }
+
       setState((prev) => ({ ...prev, isConnecting: true, error: null }));
 
       // Get local media stream
@@ -74,8 +133,15 @@ export function useWebRTC(config: WebRTCConfig) {
         audio: true,
       });
 
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        isConnectingGlobally = false;
+        return;
+      }
+
       localStreamRef.current = stream;
       setState((prev) => ({ ...prev, localStream: stream }));
+      setCameraStream(stream);
 
       // Create peer connection
       const pc = createPeerConnection();
@@ -93,7 +159,7 @@ export function useWebRTC(config: WebRTCConfig) {
       dataChannel.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          config.onDataChannel?.(data);
+          configRef.current.onDataChannel?.(data);
         } catch (error) {
           console.error('Error parsing data channel message:', error);
         }
@@ -103,19 +169,27 @@ export function useWebRTC(config: WebRTCConfig) {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
-      // Send offer via signaling server
-      console.log('Sending offer:', offer);
+      if (!isMountedRef.current) {
+        pc.close();
+        isConnectingGlobally = false;
+        return;
+      }
 
+      // Send offer via signaling server
       setState((prev) => ({ ...prev, isConnecting: false }));
     } catch (error) {
       console.error('WebRTC connection error:', error);
-      setState((prev) => ({
-        ...prev,
-        isConnecting: false,
-        error: error instanceof Error ? error.message : 'Connection failed',
-      }));
+      if (isMountedRef.current) {
+        setState((prev) => ({
+          ...prev,
+          isConnecting: false,
+          error: error instanceof Error ? error.message : 'Connection failed',
+        }));
+      }
+    } finally {
+      isConnectingGlobally = false;
     }
-  }, [config, createPeerConnection]);
+  }, [createPeerConnection, setWebrtcConnected, setCameraStream]);
 
   const disconnect = useCallback(() => {
     if (peerConnectionRef.current) {
@@ -133,6 +207,8 @@ export function useWebRTC(config: WebRTCConfig) {
       dataChannelRef.current = null;
     }
 
+    setWebrtcConnected(false);
+    setCameraStream(null);
     setState({
       isConnected: false,
       isConnecting: false,
@@ -140,7 +216,7 @@ export function useWebRTC(config: WebRTCConfig) {
       localStream: null,
       remoteStream: null,
     });
-  }, []);
+  }, [setWebrtcConnected, setCameraStream]);
 
   const sendData = useCallback((data: any) => {
     if (dataChannelRef.current && dataChannelRef.current.readyState === 'open') {

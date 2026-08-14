@@ -3,9 +3,11 @@ import { useDashboardStore } from '../store/useDashboardStore';
 import { useAuth } from '../contexts/AuthContext';
 
 interface WebSocketMessage {
-  type: 'candidate_update' | 'agent_status' | 'intelligence' | 'question' | 'scoring' | 'transcript' | 'heartbeat';
+  type: 'candidate_update' | 'agent_status' | 'intelligence' | 'question' | 'scoring' | 'transcript' | 'heartbeat' | 'session_update' | 'connected' | 'pong' | 'ping' | 'subscribed';
   data: any;
   timestamp: string;
+  user_id?: string;
+  session_id?: string;
 }
 
 export function useWebSocket(url: string) {
@@ -22,15 +24,32 @@ export function useWebSocket(url: string) {
   const { token } = useAuth();
 
   const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    // Prevent double-connection: don't connect if already connecting or open
+    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+      console.log(`[WS ${new Date().toISOString()}] Already connecting/connected, skipping`);
+      return;
+    }
 
     try {
-      // Add token to WebSocket URL as query parameter
-      const wsUrl = token ? `${url}?token=${token}` : url;
-      wsRef.current = new WebSocket(wsUrl);
+      console.log(`[WS ${new Date().toISOString()}] Connecting to WebSocket...`);
+      // Don't add token to URL - send as first message instead
+      wsRef.current = new WebSocket(url);
 
       wsRef.current.onopen = () => {
-        console.log('WebSocket connected');
+        console.log(`[WS ${new Date().toISOString()}] Connected successfully, state: ${wsRef.current?.readyState}`);
+        
+        // Send auth message first (required by server) - only if truly OPEN
+        if (wsRef.current?.readyState === WebSocket.OPEN && token) {
+          try {
+            wsRef.current.send(JSON.stringify({ type: 'auth', token }));
+            console.log(`[WS ${new Date().toISOString()}] Auth message sent`);
+          } catch (error) {
+            console.error(`[WS ${new Date().toISOString()}] Failed to send auth:`, error);
+          }
+        } else {
+          console.error(`[WS ${new Date().toISOString()}] Cannot send auth - socket not OPEN (state: ${wsRef.current?.readyState})`);
+        }
+        
         setConnected(true);
         reconnectAttemptsRef.current = 0;
         
@@ -51,8 +70,15 @@ export function useWebSocket(url: string) {
           const message: WebSocketMessage = JSON.parse(event.data);
           setLastMessageTime(new Date());
           
-          // Handle heartbeat response
-          if (message.type === 'heartbeat') {
+          // Handle pong response to ping
+          if (message.type === 'pong') {
+            console.log(`[WS ${new Date().toISOString()}] Received pong`);
+            return;
+          }
+          
+          // Handle connection confirmation
+          if (message.type === 'connected') {
+            console.log(`[WS ${new Date().toISOString()}] Server confirmed connection for user ${message.user_id}`);
             return;
           }
           
@@ -67,7 +93,7 @@ export function useWebSocket(url: string) {
       };
 
       wsRef.current.onclose = () => {
-        console.log('WebSocket disconnected');
+        console.log(`[WS ${new Date().toISOString()}] Disconnected`);
         setConnected(false);
         stopHeartbeat();
         
@@ -88,9 +114,10 @@ export function useWebSocket(url: string) {
     } catch (error) {
       console.error('Error creating WebSocket connection:', error);
     }
-  }, [url, setConnected, token]);
+  }, [url, token, setConnected]);
 
   const disconnect = useCallback(() => {
+    console.log(`[WS ${new Date().toISOString()}] Manual disconnect called`);
     if (reconnectTimeoutRef.current) {
       clearTimeout(reconnectTimeoutRef.current);
     }
@@ -112,9 +139,16 @@ export function useWebSocket(url: string) {
   const startHeartbeat = useCallback(() => {
     heartbeatIntervalRef.current = setInterval(() => {
       if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'heartbeat', timestamp: new Date().toISOString() }));
+        console.log(`[WS ${new Date().toISOString()}] Sending ping`);
+        try {
+          wsRef.current.send(JSON.stringify({ type: 'ping' }));
+        } catch (error) {
+          console.error(`[WS ${new Date().toISOString()}] Failed to send ping:`, error);
+        }
+      } else {
+        console.log(`[WS ${new Date().toISOString()}] Skipping ping - not OPEN (state: ${wsRef.current?.readyState})`);
       }
-    }, 30000); // Send heartbeat every 30 seconds
+    }, 15000); // Send ping every 15 seconds (under 30s timeout)
   }, []);
 
   const stopHeartbeat = useCallback(() => {
@@ -181,6 +215,18 @@ export function useWebSocket(url: string) {
         console.log('Transcript update:', message.data);
         break;
       
+      case 'session_update':
+        // Handle session status updates - trigger refresh of session list
+        console.log('Session update received:', message.data);
+        // Dispatch a custom event for components to listen to
+        window.dispatchEvent(new CustomEvent('session_update', { detail: message.data }));
+        break;
+      
+      case 'subscribed':
+        // Handle subscription confirmation
+        console.log('Subscribed to session:', message.session_id);
+        break;
+      
       default:
         console.warn('Unknown message type:', message.type);
     }
@@ -192,7 +238,7 @@ export function useWebSocket(url: string) {
     return () => {
       disconnect();
     };
-  }, [connect, disconnect]);
+  }, [url, token]); // Only reconnect when URL or token changes, not on every render
 
   return {
     sendMessage,

@@ -309,7 +309,7 @@ impl EchoEngine {
 
     /// Compute FFT of a signal (WASM fallback)
     #[cfg(target_arch = "wasm32")]
-    pub fn compute_fft_native(signal: &[f32]) -> Vec<Complex<f64>> {
+    pub fn compute_fft_native(_signal: &[f32]) -> Vec<Complex<f64>> {
         // Fallback: return empty vector for WASM
         Vec::new()
     }

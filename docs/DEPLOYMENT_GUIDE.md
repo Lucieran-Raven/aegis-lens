@@ -504,6 +504,57 @@ docker-compose -f docker-compose.prod.yml ps
 docker-compose -f docker-compose.prod.yml logs -f
 ```
 
+### Nginx Reverse Proxy Configuration
+
+Production deployment uses nginx as a reverse proxy on ports 80/443 to route traffic to backend services. This provides SSL termination, security headers, and centralized routing.
+
+#### Service Routing Table
+
+| External Access | Nginx Location | Backend Service | Internal Hostname | Internal Port | Purpose |
+|-----------------|----------------|-----------------|------------------|---------------|---------|
+| https://hr.aegislens.example.com/ | `/` | HR Dashboard | `hr-dashboard` | 80 | HR dashboard interface |
+| https://hr.aegislens.example.com/api/orchestrator/ | `/api/orchestrator/` | Orchestrator | `orchestrator` | 8082 | HR API access to orchestrator |
+| https://hr.aegislens.example.com/api/agents/ | `/api/agents/` | Agents | `agents` | 8081 | HR API access to agents |
+| https://hr.aegislens.example.com/health | `/health` | Orchestrator | `orchestrator` | 8082 | Health check endpoint |
+| https://candidates.aegislens.example.com/ | `/` | Candidate UI | `candidate-ui` | 80 | Candidate interview interface |
+| https://candidates.aegislens.example.com/ws/signaling/ | `/ws/signaling/` | Signaling | `signaling` | 8083 | WebSocket signaling for WebRTC |
+| https://candidates.aegislens.example.com/ws | `/ws` | Orchestrator | `orchestrator` | 8082 | WebSocket for HR dashboard updates |
+| https://candidates.aegislens.example.com/health | `/health` | Orchestrator | `orchestrator` | 8082 | Health check endpoint |
+
+#### Routing Configuration
+
+**HR Dashboard Server (`hr.aegislens.example.com`):**
+- Port 80 → redirects to 443 (HTTPS)
+- Port 443 → serves HR dashboard on `/`
+- API routes to orchestrator and agents services
+- WebSocket support for orchestrator updates
+
+**Candidate UI Server (`candidates.aegislens.example.com`):**
+- Port 80 → redirects to 443 (HTTPS)
+- Port 443 → serves candidate UI on `/`
+- WebSocket proxy to signaling server for WebRTC
+- WebSocket proxy to orchestrator for HR dashboard
+
+#### Verification
+
+Test nginx routing with curl using appropriate Host headers:
+
+```bash
+# Test orchestrator health through nginx
+curl -k -H "Host: hr.aegislens.example.com" https://localhost/api/orchestrator/health
+
+# Test agents health through nginx
+curl -k -H "Host: hr.aegislens.example.com" https://localhost/api/agents/health
+
+# Test WebSocket signaling through nginx
+curl -k -H "Host: candidates.aegislens.example.com" \
+  -H "Upgrade: websocket" \
+  -H "Connection: Upgrade" \
+  -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+  -H "Sec-WebSocket-Version: 13" \
+  https://localhost/ws/signaling/
+```
+
 ---
 
 ## Kubernetes Deployment

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { TrustScore } from '../TrustScore';
 import { useDashboardStore } from '../../store/useDashboardStore';
+import { AuthProvider } from '../../contexts/AuthContext';
 
 vi.mock('../../store/useDashboardStore');
 
@@ -11,7 +12,11 @@ describe('TrustScore', () => {
       selectedCandidate: null,
     } as any);
 
-    render(<TrustScore />);
+    render(
+      <AuthProvider>
+        <TrustScore />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('No candidate selected')).toBeInTheDocument();
   });
@@ -31,9 +36,15 @@ describe('TrustScore', () => {
       selectedCandidate: mockCandidate,
     } as any);
 
-    render(<TrustScore />);
+    render(
+      <AuthProvider>
+        <TrustScore />
+      </AuthProvider>
+    );
     
-    expect(screen.getByText('85%')).toBeInTheDocument();
+    // Use query selector to find the main score element
+    const mainScore = screen.getByText('85%', { selector: '.text-5xl' });
+    expect(mainScore).toBeInTheDocument();
     expect(screen.getByText('High Trust')).toBeInTheDocument();
   });
 
@@ -52,9 +63,15 @@ describe('TrustScore', () => {
       selectedCandidate: mockCandidate,
     } as any);
 
-    render(<TrustScore />);
+    render(
+      <AuthProvider>
+        <TrustScore />
+      </AuthProvider>
+    );
     
-    expect(screen.getByText('90%')).toBeInTheDocument();
+    // Use query selector to find the main score element
+    const mainScore = screen.getByText('90%', { selector: '.text-5xl' });
+    expect(mainScore).toBeInTheDocument();
     expect(screen.getByText('High Trust')).toBeInTheDocument();
   });
 
@@ -73,9 +90,14 @@ describe('TrustScore', () => {
       selectedCandidate: mockCandidate,
     } as any);
 
-    render(<TrustScore />);
+    render(
+      <AuthProvider>
+        <TrustScore />
+      </AuthProvider>
+    );
     
-    expect(screen.getByText('70%')).toBeInTheDocument();
+    const mainScore = screen.getByText('70%', { selector: '.text-5xl' });
+    expect(mainScore).toBeInTheDocument();
     expect(screen.getByText('Medium Trust')).toBeInTheDocument();
   });
 
@@ -94,9 +116,14 @@ describe('TrustScore', () => {
       selectedCandidate: mockCandidate,
     } as any);
 
-    render(<TrustScore />);
+    render(
+      <AuthProvider>
+        <TrustScore />
+      </AuthProvider>
+    );
     
-    expect(screen.getByText('40%')).toBeInTheDocument();
+    const mainScore = screen.getByText('40%', { selector: '.text-5xl' });
+    expect(mainScore).toBeInTheDocument();
     expect(screen.getByText('Low Trust')).toBeInTheDocument();
   });
 });

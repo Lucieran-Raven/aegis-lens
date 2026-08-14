@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { IntelligenceFeed } from '../IntelligenceFeed';
 import { useDashboardStore } from '../../store/useDashboardStore';
+import { AuthProvider } from '../../contexts/AuthContext';
 
 vi.mock('../../store/useDashboardStore');
 
@@ -12,7 +13,11 @@ describe('IntelligenceFeed', () => {
       clearIntelligenceFeed: vi.fn(),
     } as any);
 
-    render(<IntelligenceFeed />);
+    render(
+      <AuthProvider>
+        <IntelligenceFeed />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('No intelligence items')).toBeInTheDocument();
   });
@@ -34,7 +39,11 @@ describe('IntelligenceFeed', () => {
       clearIntelligenceFeed: vi.fn(),
     } as any);
 
-    render(<IntelligenceFeed />);
+    render(
+      <AuthProvider>
+        <IntelligenceFeed />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('Candidate contradicted previous statement')).toBeInTheDocument();
     expect(screen.getByText('high')).toBeInTheDocument();
@@ -47,7 +56,11 @@ describe('IntelligenceFeed', () => {
       clearIntelligenceFeed: clearMock,
     } as any);
 
-    render(<IntelligenceFeed />);
+    render(
+      <AuthProvider>
+        <IntelligenceFeed />
+      </AuthProvider>
+    );
     
     const clearButton = screen.getByText('Clear');
     clearButton.click();
@@ -80,7 +93,11 @@ describe('IntelligenceFeed', () => {
       clearIntelligenceFeed: vi.fn(),
     } as any);
 
-    render(<IntelligenceFeed />);
+    render(
+      <AuthProvider>
+        <IntelligenceFeed />
+      </AuthProvider>
+    );
     
     expect(screen.getByText('Test contradiction')).toBeInTheDocument();
     expect(screen.getByText('Test fact check')).toBeInTheDocument();

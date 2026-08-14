@@ -89,16 +89,28 @@ export async function listSessions(hrUserId?: string, status?: string): Promise<
  */
 export async function updateSessionStatus(sessionId: string, newStatus: string): Promise<{status: string; session_id: string; new_status: string}> {
   const token = localStorage.getItem('auth_token');
-  const response = await fetch(`${API_URL}/sessions/${sessionId}/status?new_status=${newStatus}`, {
-    method: 'PATCH',
-    headers: {
-      'Authorization': `Bearer ${token}`,
-    },
-  });
+  console.log(`[updateSessionStatus] Calling ${API_URL}/sessions/${sessionId}/status?new_status=${newStatus}`);
+  console.log(`[updateSessionStatus] Token exists: ${!!token}`);
+  
+  try {
+    const response = await fetch(`${API_URL}/sessions/${sessionId}/status?new_status=${newStatus}`, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+      },
+    });
 
-  if (!response.ok) {
-    throw new Error(`Failed to update session status: ${response.statusText}`);
+    console.log(`[updateSessionStatus] Response status: ${response.status}`);
+    
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error(`[updateSessionStatus] Error response: ${errorText}`);
+      throw new Error(`Failed to update session status: ${response.statusText} - ${errorText}`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error(`[updateSessionStatus] Fetch error:`, error);
+    throw error;
   }
-
-  return await response.json();
 }

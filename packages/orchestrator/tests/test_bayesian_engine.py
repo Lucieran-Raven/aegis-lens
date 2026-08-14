@@ -4,6 +4,9 @@ Unit tests for Bayesian Engine
 
 import pytest
 import numpy as np
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from src.orchestrator.bayesian_engine import (
     BayesianEngine,
     AgentResult,
@@ -492,3 +495,110 @@ class TestTrendAnalysis:
         # Should only consider last 5 values
         assert trend["current"] == 0.5
         assert trend["average"] < 0.6
+
+
+class TestConcurrency:
+    """Tests for concurrent access to Bayesian Engine"""
+
+    def test_concurrent_trust_score_calculation(self, bayesian_engine, sample_results):
+        """Test that multiple threads can calculate trust scores concurrently without errors"""
+        def calculate_score(engine, results, thread_id):
+            """Calculate trust score in a thread"""
+            for _ in range(10):
+                score, metadata = engine.calculate_trust_score(results)
+                assert 0.0 <= score <= 1.0
+            return thread_id
+
+        # Run 10 threads, each calculating 10 scores
+        threads = []
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            futures = [
+                executor.submit(calculate_score, bayesian_engine, sample_results, i)
+                for i in range(10)
+            ]
+            
+            # Wait for all threads to complete
+            results = [future.result() for future in as_completed(futures)]
+            
+        # All threads should have completed successfully
+        assert len(results) == 10
+        assert set(results) == set(range(10))
+
+    def test_concurrent_prior_updates(self, bayesian_engine):
+        """Test that multiple threads can update priors concurrently without errors"""
+        def update_priors(engine, thread_id):
+            """Update priors in a thread"""
+            for i in range(5):
+                alpha = 1.0 + (i * 0.5)
+                beta = 0.5 + (i * 0.3)
+                base_reliability = 0.5 + (i * 0.1)
+                engine.update_priors(alpha, beta, base_reliability)
+            return thread_id
+
+        # Run 5 threads, each updating priors 5 times
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [
+                executor.submit(update_priors, bayesian_engine, i)
+                for i in range(5)
+            ]
+            
+            results = [future.result() for future in as_completed(futures)]
+            
+        # All threads should have completed successfully
+        assert len(results) == 5
+        assert set(results) == set(range(5))
+
+    def test_concurrent_weight_updates(self, bayesian_engine):
+        """Test that multiple threads can update weights concurrently without errors"""
+        def update_weights(engine, thread_id):
+            """Update weights in a thread"""
+            for i in range(5):
+                weights = AgentWeights(
+                    chronos=0.2 + (i * 0.05),
+                    echo=0.2 + (i * 0.05),
+                    iris=0.2 + (i * 0.05),
+                    lipsync=0.2 + (i * 0.05),
+                    nova=0.1 + (i * 0.02)
+                )
+                engine.set_agent_weights(weights)
+            return thread_id
+
+        # Run 5 threads, each updating weights 5 times
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [
+                executor.submit(update_weights, bayesian_engine, i)
+                for i in range(5)
+            ]
+            
+            results = [future.result() for future in as_completed(futures)]
+            
+        # All threads should have completed successfully
+        assert len(results) == 5
+        assert set(results) == set(range(5))
+
+    def test_concurrent_mixed_operations(self, bayesian_engine, sample_results):
+        """Test mixed concurrent operations (reads and writes)"""
+        def mixed_operations(engine, results, thread_id):
+            """Perform mixed operations in a thread"""
+            for i in range(10):
+                if i % 2 == 0:
+                    # Read operation
+                    score, metadata = engine.calculate_trust_score(results)
+                    assert 0.0 <= score <= 1.0
+                else:
+                    # Write operation (keep base_reliability within valid range)
+                    engine.update_priors(2.0 + i * 0.1, 1.0 + i * 0.1, 0.7 + (i % 3) * 0.1)
+            return thread_id
+
+        # Run 8 threads with mixed operations
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            futures = [
+                executor.submit(mixed_operations, bayesian_engine, sample_results, i)
+                for i in range(8)
+            ]
+            
+            results = [future.result() for future in as_completed(futures)]
+            
+        # All threads should have completed successfully
+        assert len(results) == 8
+        assert set(results) == set(range(8))
